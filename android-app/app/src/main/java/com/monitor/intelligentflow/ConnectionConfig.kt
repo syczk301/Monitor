@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import java.io.IOException
 import java.net.URI
 
@@ -22,7 +23,11 @@ data class AppConfig(
     val zeroTier: ConnectionProfile = ConnectionProfile(),
     val tailscale: ConnectionProfile = ConnectionProfile(),
     val system: ConnectionProfile = ConnectionProfile(),
-    val zeroTierNetworkId: String = "76fc96e4983d7f72"
+    val zeroTierNetworkId: String = "",
+    val adaptive: Boolean = true,
+    val lanBinding: String = "",
+    // Runtime-only address for the phone's existing VPN, never a saved settings profile.
+    val systemRelayIp: String = ""
 ) {
     fun profile(mode: TransportMode = this.mode): ConnectionProfile = when (mode) {
         TransportMode.ZERO_TIER -> zeroTier
@@ -41,7 +46,8 @@ data class AppConfig(
     val zeroTierEnabled get() = mode == TransportMode.ZERO_TIER
 
     fun sameActiveConnection(other: AppConfig): Boolean = mode == other.mode &&
-        baseUrl == other.baseUrl && username == other.username && password == other.password &&
+        (mode != TransportMode.SYSTEM || lanBinding == other.lanBinding) &&
+        systemRelayIp == other.systemRelayIp && baseUrl == other.baseUrl && username == other.username && password == other.password &&
         (mode != TransportMode.ZERO_TIER || zeroTierNetworkId == other.zeroTierNetworkId)
 }
 
@@ -64,10 +70,14 @@ internal object ConnectionConfigStorage {
             )
         }
         return AppConfig(mode, profile(TransportMode.ZERO_TIER), profile(TransportMode.TAILSCALE), profile(TransportMode.SYSTEM),
-            prefs[stringPreferencesKey("zerotier_network_id")] ?: "76fc96e4983d7f72")
+            prefs[stringPreferencesKey("zerotier_network_id")] ?: "",
+            prefs[booleanPreferencesKey("adaptive_network")] ?: true,
+            prefs[stringPreferencesKey("paired_lan")] ?: "")
     }
 
     fun write(prefs: MutablePreferences, config: AppConfig) {
+        prefs[stringPreferencesKey("paired_lan")] = config.lanBinding
+        prefs[booleanPreferencesKey("adaptive_network")] = config.adaptive
         prefs[stringPreferencesKey("transport_mode")] = config.mode.name
         prefs[stringPreferencesKey("zerotier_network_id")] = config.zeroTierNetworkId
         TransportMode.entries.forEach { mode ->
@@ -86,7 +96,34 @@ internal object ConnectionConfigStorage {
 }
 
 class AppConfigRepository(val context: Context) {
-    val configFlow = context.connectionStore.data.catch {
+    internal var pairedComputer: PairedComputer? = null
+        private set
+    val configFlow = context.connectionStore.data.onStart {
+        val paired = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                context.assets.open("paired-computer.json").bufferedReader().use { PairedComputer.parse(it.readText()) }
+            } catch (_: java.io.FileNotFoundException) { null }
+        }
+        context.connectionStore.edit { prefs ->
+            val key = stringPreferencesKey("imported_pair")
+            val ip = stringPreferencesKey("paired_tailscale_ip")
+            val host = stringPreferencesKey("paired_tailscale_url")
+            val current = ConnectionConfigStorage.read(prefs)
+            if (paired == null) {
+                // Public releases contain no personal asset. Recover only a previously imported pairing.
+                pairedComputer = current.restorePair(prefs[key], prefs[host], prefs[ip])
+                return@edit
+            }
+            pairedComputer = paired
+            prefs[ip] = paired.tailscaleIp
+            prefs[host] = paired.tailscale
+            if (prefs[key] != paired.binding) {
+                val seeded = paired.seed(current)
+                if (seeded != current) ConnectionConfigStorage.write(prefs, seeded)
+                prefs[key] = paired.binding
+            }
+        }
+    }.catch {
         if (it is IOException) emit(emptyPreferences()) else throw it
     }.map(ConnectionConfigStorage::read)
 
@@ -97,7 +134,8 @@ class AppConfigRepository(val context: Context) {
 
 /** Receive discovered addresses without erasing a form the user is editing. */
 internal fun mergeConnectionDraft(draft: AppConfig, previous: AppConfig, incoming: AppConfig): AppConfig {
-    var result = draft.copy(mode = if (draft.mode == previous.mode) incoming.mode else draft.mode,
+    var result = draft.copy(lanBinding = incoming.lanBinding, adaptive = if (draft.adaptive == previous.adaptive) incoming.adaptive else draft.adaptive,
+        mode = if (draft.mode == previous.mode) incoming.mode else draft.mode,
         zeroTierNetworkId = if (draft.zeroTierNetworkId == previous.zeroTierNetworkId) incoming.zeroTierNetworkId else draft.zeroTierNetworkId)
     for (mode in TransportMode.entries) {
         val edited = draft.profile(mode)

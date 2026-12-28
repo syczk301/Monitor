@@ -17,7 +17,7 @@ class PcmAudioPlayer(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val client = com.monitor.intelligentflow.network.EmbeddedTransport.clientBuilder()
         .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
     @Volatile
@@ -92,7 +92,7 @@ class PcmAudioPlayer(
                     var pendingBytes = 0
                     while (running) {
                         val read = source.read(buffer, pendingBytes, 4096)
-                        if (read <= 0) break
+                        if (read <= 0) throw IOException("音频连接已断开")
                         val available = pendingBytes + read
                         val writableBytes = available - (available % bytesPerFrame)
                         var offset = 0

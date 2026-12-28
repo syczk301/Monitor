@@ -21,7 +21,19 @@ if ($metadata.elements.Count -ne 1 -or $metadata.elements[0].versionName -ne $ve
 }
 $directory = Join-Path $root 'dist'
 New-Item -ItemType Directory -Path $directory -Force | Out-Null
-$apk = Join-Path $directory "monitor-$version-release.apk"
+# Keep private builds out of the updater's public asset naming convention.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$source = Join-Path $root 'app/build/outputs/apk/release/app-release.apk'
+$archive = [IO.Compression.ZipFile]::OpenRead($source)
+try { $paired = $null -ne $archive.GetEntry('assets/paired-computer.json') }
+finally { $archive.Dispose() }
+if ($paired) {
+    $directory = Join-Path $directory 'private'
+    New-Item -ItemType Directory -Path $directory -Force | Out-Null
+    Write-Warning 'Paired computer addresses included. Do not publish this APK.'
+}
+$suffix = if ($paired) { 'paired' } else { 'release' }
+$apk = Join-Path $directory "monitor-android-$version-$suffix.apk"
 Copy-Item -LiteralPath (Join-Path $root 'app\build\outputs\apk\release\app-release.apk') -Destination $apk -Force
 $hash = (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText("$apk.sha256", "$hash  $([IO.Path]::GetFileName($apk))`n", [Text.Encoding]::ASCII)

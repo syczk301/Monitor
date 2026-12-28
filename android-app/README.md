@@ -1,8 +1,31 @@
-# Android 监控客户端 4.9.12
+# Android 监控客户端 1.0.1
 
-Kotlin + Jetpack Compose 原生客户端，提供实时监控、PCM 音频、录像和记录浏览。所有服务器请求使用 HTTPS 与项目 CA，保留证书验证。
+Kotlin + Jetpack Compose 原生客户端，提供实时监控、PCM 音频、录像回放和智能分析。所有服务器请求使用 HTTPS 与项目 CA，保留证书验证。
 
-[下载 4.9.12 APK](https://github.com/syczk301/Monitor/releases/download/4.9.12/monitor-4.9.12-release.apk) · [发布说明](https://github.com/syczk301/Monitor/releases/tag/4.9.12)
+[下载 1.0.1 正式版](https://github.com/syczk301/Monitor/releases/download/1.0.1/monitor-android-1.0.1-release.apk) · [发布说明](https://github.com/syczk301/Monitor/releases/tag/1.0.1)
+
+## 1.0.1 系统 Tailscale 与升级兼容
+
+已配对手机可直接使用系统 Tailscale。保持手机端 Tailscale 在线并启用 DNS，应用会使用系统 VPN 解析已保存的电脑域名。专用包还可使用本机保存的 Tailscale 地址。手机切换到移动网络时会自动验证远程线路，回到 Wi-Fi 后优先验证局域网。
+
+从 1.0.0 升级时请覆盖安装并保留应用数据。旧 4.x 版本需手动下载 APK 覆盖安装。通用包不预置个人地址、证书指纹或网络 ID，首次安装需连接自己的电脑。
+
+## 1.0.0 智能分析与网络自适应
+
+本次与 Windows 端同步重置显示版本。旧版首次升级需手动覆盖安装。新系列使用 `monitor-android-版本号-release.apk` 区分重置前的发布包，内部版本码为 1,000,000 + 主版本 × 10,000 + 次版本 × 100 + 补丁版本。
+
+专用包位于 `dist/private/`，仅供配对手机安装，不要公开发布。使用 Gradle 参数 `-PmonitorPairDir=专用资源目录` 可生成配对包。该目录仅放 `paired-computer.json`，包含电脑名、三个服务地址、网络 ID 和公开证书的 SHA-256 指纹，不含访问码或密码。首次启动自动填入空白配置，局域网使用证书指纹确认电脑身份。更换证书或局域网地址后需刷新配对包。首次远程接入可能需要完成 Tailscale 登录或 ZeroTier 节点授权。
+
+移动网络专用包的配对资源还包含电脑的 `tailscaleIp`。切换到蜂窝网络时，应用通过系统已有的 Tailscale 路由探测配对电脑，核对 HTTPS 域名证书及电脑名称，再切换音视频和 API。回到 Wi-Fi 后优先验证局域网。手机系统 Tailscale 需保持已登录、在线并允许本应用通过。系统线路不可用时尝试内置线路，新节点可能需要授权。此配置不会公开电脑的服务端口。
+
+通用构建产物位于 `dist/monitor-android-1.0.1-release.apk`，同目录提供 SHA-256 校验文件。
+
+- 底栏「智能分析」替换「历史记录」。在采集电脑打开 `https://127.0.0.1:8000/analysis`（按实际端口调整）获取远程访问码。手机仅在当前连接的内存中使用访问码。
+- 按日期和人物查看记录，展开查看时间、抓拍和回放。人物管理支持备注、合并、拆分。修改检测模式或删除事件会同步到电脑。回放需先将录像片段下载到手机缓存。
+- 「设置」中的网络自适应默认开启。Wi-Fi 和移动网络切换后重连。连续三次网络健康检查失败后尝试同一电脑已配置的 HTTPS 线路，验证电脑名称后保存可用线路。证书错误和 HTTP 4xx 不触发备用线路。首次使用内置网络仍需配置和授权。
+- 采集电脑的直接预览持续低帧时请求省流模式，延迟恢复后最早 30 秒试回标准模式。多次降档会延长等待时间。不会改动录像参数。
+
+[下载旧版 4.9.12 APK](https://github.com/syczk301/Monitor/releases/download/4.9.12/monitor-4.9.12-release.apk) · [发布说明](https://github.com/syczk301/Monitor/releases/tag/4.9.12)
 
 ## 4.9.12 ZeroTier 接收等待修复
 

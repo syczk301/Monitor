@@ -21,13 +21,20 @@ android {
         applicationId = "com.monitor.intelligentflow"
         minSdk = 26
         targetSdk = 35
-        versionCode = 40912
-        versionName = "4.9.12"
+        // New Android release series: 1,000,000 + major*10000 + minor*100 + patch.
+        versionCode = 1010001
+        versionName = "1.0.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
         }
+    }
+
+    // Only include a paired computer in an explicitly requested private build.
+    providers.gradleProperty("monitorPairDir").orNull?.let { directory ->
+        require(file(directory).resolve("paired-computer.json").isFile)
+        sourceSets.getByName("main").assets.srcDir(file(directory))
     }
 
     signingConfigs {

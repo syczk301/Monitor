@@ -2,6 +2,7 @@ package com.monitor.intelligentflow.network
 
 import android.content.Context
 import com.monitor.intelligentflow.AppConfig
+import com.monitor.intelligentflow.directClient
 import com.monitor.intelligentflow.TransportMode
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -19,7 +20,7 @@ object EmbeddedTransport {
     private val mutableStatus = MutableStateFlow(NetworkStatus())
     val status = mutableStatus.asStateFlow()
     private var forward: Job? = null
-    private var configured: AppConfig? = null
+    @Volatile private var configured: AppConfig? = null
     @Volatile private var mode = TransportMode.SYSTEM
     @Volatile private var generation = 0L
     @Volatile private var switching = false
@@ -57,7 +58,7 @@ object EmbeddedTransport {
                 }
                 TransportMode.SYSTEM -> null
             }
-            if (source == null) mutableStatus.value = NetworkStatus(message = "使用系统网络")
+            if (source == null) mutableStatus.value = NetworkStatus(message = if (config.systemRelayIp.isNotEmpty()) "已连接系统 Tailscale" else "使用系统网络")
             else {
                 mutableStatus.value = source.value
                 forward = scope.launch { source.collect { mutableStatus.value = it } }
@@ -76,7 +77,7 @@ object EmbeddedTransport {
         val builder = when (mode) {
             TransportMode.ZERO_TIER -> EmbeddedZeroTier.clientBuilder()
             TransportMode.TAILSCALE -> EmbeddedTailscale.clientBuilder()
-            TransportMode.SYSTEM -> OkHttpClient.Builder().proxy(java.net.Proxy.NO_PROXY)
+            TransportMode.SYSTEM -> (configured ?: AppConfig()).directClient()
         }
         builder.interceptors().add(0, okhttp3.Interceptor { chain ->
             if (createdWhileSwitching || switching || generation != createdGeneration) throw IOException("网络配置已切换，请重新连接")

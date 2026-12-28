@@ -67,6 +67,7 @@ import kotlin.math.roundToInt
 fun MonitorScreen(
     api: MonitorApiService,
     modifier: Modifier = Modifier,
+    adaptive: Boolean = true,
     onFullscreenChange: (Boolean) -> Unit = {}
 ) {
     var stats by remember { mutableStateOf(Stats()) }
@@ -99,10 +100,10 @@ fun MonitorScreen(
             controlsVisible = false
         }
     }
-    val audioPlayer = remember(api) {
+    var retryAudio by remember { mutableStateOf(0) }
+    val audioPlayer = remember(api, retryAudio, selectedAudioUrl) {
         PcmAudioPlayer { message ->
             audioError = message
-            audioEnabled = false
         }
     }
 
@@ -127,7 +128,7 @@ fun MonitorScreen(
         }
     }
 
-    DisposableEffect(audioEnabled, selectedAudioUrl, api) {
+    DisposableEffect(audioEnabled, selectedAudioUrl, api, audioPlayer) {
         if (audioEnabled) {
             audioError = null
             audioPlayer.start(url = selectedAudioUrl, authHeader = api.audioAuthHeader())
@@ -140,6 +141,7 @@ fun MonitorScreen(
     LaunchedEffect(audioError) {
         if (audioError != null) {
             delay(4_000)
+            if (audioEnabled && adaptive) retryAudio++ else audioEnabled = false
             audioError = null
         }
     }
@@ -184,14 +186,21 @@ fun MonitorScreen(
         }
     }
 
-    val mjpegContent = remember(api) {
+    val policy = remember(api, selectedStreamUrl, adaptive) { com.monitor.intelligentflow.PreviewPolicy() }
+    var compact by remember(policy) { mutableStateOf(false) }
+    val mjpegContent = remember(api, policy) {
         movableContentOf { streamUrl: String, fullscreen: Boolean ->
             MjpegView(
                 streamUrl = streamUrl,
                 authHeader = api.streamAuthHeader(),
                 isFullscreen = fullscreen,
                 onToggleFullscreen = { if (fullscreen) exitFullscreen() else enterFullscreen() },
-                onStreamFps = { streamFps = it },
+                compact = compact,
+                onStreamFps = {
+                    streamFps = it
+                    if (adaptive && selectedCamera?.streamUrl?.startsWith("/api/remote") != true)
+                        compact = policy.sample(SystemClock.elapsedRealtime(), it, stats.avgLatencyMs)
+                },
                 onStreamDiagnostics = { streamDiagnostics = it },
                 showFullscreenControl = fullscreen && controlsVisible,
                 onVideoTap = { controlsVisible = !controlsVisible },
@@ -287,6 +296,8 @@ fun MonitorScreen(
                     Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
 
+                if (adaptive) Text(if (compact) "网络自适应 · 省流预览" else "网络自适应 · 标准预览",
+                    color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
                 RecordingRow(recordingStatus)
 
                 Box(Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outline))

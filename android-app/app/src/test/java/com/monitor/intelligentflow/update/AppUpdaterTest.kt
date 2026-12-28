@@ -7,6 +7,15 @@ import org.junit.Test
 class AppUpdaterTest {
     private val root = "https://github.com/syczk301/Monitor/releases/download/v4.10.0/"
 
+    @Test fun resetSeriesIgnoresOldReleasesAndFindsNextPatch() {
+        val releases = JSONArray("""[
+          {"assets":[{"name":"monitor-4.9.13-release.apk","size":500,"browser_download_url":"${root}old.apk"}]},
+          {"assets":[{"name":"monitor-android-1.0.1-release.apk","size":500,"browser_download_url":"${root}next.apk"}]}
+        ]""")
+        assertEquals("1.0.1", selectAndroidUpdate(releases, 1010000)?.version)
+        assertNull(selectAndroidUpdate(releases, 1010001))
+    }
+
     @Test fun desktopReleasesNeverBecomeAndroidUpdates() {
         val json = JSONArray("""[{"tag_name":"v99.0.0","assets":[{"name":"CameraMonitor.exe","size":9000000}]}]""")
         assertNull(selectAndroidUpdate(json, 40900))

@@ -81,6 +81,7 @@ private const val AI_MAX_SOURCE_EDGE = 1280
 fun MjpegView(
     streamUrl: String,
     authHeader: String?,
+    compact: Boolean = false,
     isFullscreen: Boolean = false,
     onToggleFullscreen: () -> Unit = {},
     onStreamFps: (Double) -> Unit = {},
@@ -121,7 +122,7 @@ fun MjpegView(
         onDispose { superRes.release() }
     }
 
-    DisposableEffect(streamUrl, authHeader) {
+    DisposableEffect(streamUrl, authHeader, compact) {
         diagnosticsCallback.value("正在采样，约 5 秒后显示")
         val running = AtomicBoolean(true)
         // Keep just one encoded and one decoded frame. A slow UI never builds a queue.
@@ -247,6 +248,7 @@ fun MjpegView(
                 while (running.get()) {
                     try {
                         val req = Request.Builder().url(streamUrl)
+                        if (compact) req.header("X-Monitor-Profile", "compact-v1")
                         authHeader?.let { req.header("Authorization", it) }
                         val call = client.newCall(req.build())
                         tunnelProbe.set(null)

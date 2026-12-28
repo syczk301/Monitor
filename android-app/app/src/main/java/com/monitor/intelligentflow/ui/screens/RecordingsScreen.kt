@@ -73,7 +73,11 @@ fun RecordingsScreen(api: MonitorApiService, modifier: Modifier = Modifier) {
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var downloadingPath by remember { mutableStateOf<String?>(null) }
     var selectedRecording by remember { mutableStateOf<RecordingFile?>(null) }
-    var localVideoFile by remember { mutableStateOf<File?>(null) }
+    var localVideoFile by remember(api) { mutableStateOf<File?>(null) }
+    androidx.compose.runtime.DisposableEffect(localVideoFile) {
+        val cached = localVideoFile
+        onDispose { cached?.delete() }
+    }
     var recStatus by remember { mutableStateOf<RecordingStatus?>(null) }
     var savingSchedule by remember { mutableStateOf(false) }
     var scheduleMsg by remember { mutableStateOf<String?>(null) }
@@ -159,7 +163,7 @@ fun RecordingsScreen(api: MonitorApiService, modifier: Modifier = Modifier) {
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(api) {
         refresh()
         loadRecordingStatus()
     }

@@ -35,6 +35,8 @@ data class AppUiState(
     val errorMessage: String? = null,
     val lastHealthSummary: String? = null,
     val networkStatus: com.monitor.intelligentflow.network.NetworkStatus = com.monitor.intelligentflow.network.NetworkStatus(),
+    val switching: Boolean = false,
+    val systemRemote: Boolean = false,
     val updateStatus: com.monitor.intelligentflow.update.UpdateStatus = com.monitor.intelligentflow.update.UpdateStatus()
 )
 
@@ -56,7 +58,7 @@ fun SettingsScreen(uiState: AppUiState, onSave: (AppConfig) -> Unit,
     val focus = LocalFocusManager.current
     val dirty = draft != uiState.config
     val connected = uiState.lastHealthSummary != null && uiState.errorMessage == null &&
-        (uiState.config.mode == TransportMode.SYSTEM || uiState.networkStatus.ready)
+        (uiState.systemRemote || uiState.config.mode == TransportMode.SYSTEM || uiState.networkStatus.ready)
     val loggedInWithoutAddress = draft.mode == TransportMode.TAILSCALE && baseUrl.isBlank() &&
         uiState.config.mode == TransportMode.TAILSCALE && uiState.networkStatus.ready
     Column(modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)
@@ -78,6 +80,17 @@ fun SettingsScreen(uiState: AppUiState, onSave: (AppConfig) -> Unit,
                     }
                 }
             }
+            SettingsSection {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("网络自适应", style = MaterialTheme.typography.titleMedium)
+                        Text("切换 Wi-Fi 或移动网络时自动重连。连续失败后尝试同一电脑的备用线路，弱网时降低预览流量。",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("当前线路 · " + (if (uiState.systemRemote) "Tailscale（系统）" else uiState.config.mode.label) + if (uiState.config.lanBinding.isNotEmpty()) " · 已配对 " + uiState.config.system.serverName else "", color = MaterialTheme.colorScheme.primary)
+                    }
+                    Switch(checked = draft.adaptive, onCheckedChange = { draft = draft.copy(adaptive = it) })
+                }
+            }
             NetworkSettings(uiState, draft, { draft = it }, {
                 // Login is independent of an unsubmitted server-address edit.
                 onSave(draft.withProfile(draft.profile().copy(baseUrl = uiState.config.tailscale.baseUrl)))
@@ -87,14 +100,14 @@ fun SettingsScreen(uiState: AppUiState, onSave: (AppConfig) -> Unit,
                 if (draft.mode != TransportMode.SYSTEM) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("自动适配服务器地址", style = MaterialTheme.typography.titleSmall)
-                        Text("电脑端 4.9.7 起支持。首次连通任一网络后同步对应地址；关闭后使用手动地址", style = MaterialTheme.typography.bodySmall,
+                        Text("连接电脑后自动同步可用地址，关闭后使用手动地址", style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Switch(checked = profile.automaticAddress, onCheckedChange = { draft = draft.withProfile(profile.copy(automaticAddress = it)) })
                 }
                 Spacer(Modifier.height(14.dp))
                 OutlinedTextField(value = baseUrl, onValueChange = { draft = draft.withProfile(profile.copy(baseUrl = it, serverName = "")) }, modifier = Modifier.fillMaxWidth(),
-                    label = { Text("服务器地址") }, placeholder = { Text(if (draft.mode == TransportMode.TAILSCALE) "https://电脑名.网络名.ts.net" else "https://10.95.194.185:8000") },
+                    label = { Text("服务器地址") }, placeholder = { Text(if (draft.mode == TransportMode.TAILSCALE) "https://电脑名.网络名.ts.net" else "https://192.168.1.10:8000") },
                     leadingIcon = { Icon(Icons.Rounded.Link, null) }, singleLine = true,
                     trailingIcon = { if (baseUrl.isNotBlank()) IconButton(onClick = { draft = draft.withProfile(profile.copy(baseUrl = "")) }) {
                         Icon(Icons.Rounded.Cancel, "清空服务器地址", tint = MaterialTheme.colorScheme.onSurfaceVariant)

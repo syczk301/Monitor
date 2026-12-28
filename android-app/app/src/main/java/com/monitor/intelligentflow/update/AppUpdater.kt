@@ -23,6 +23,8 @@ data class AndroidRelease(val version: String, val url: String, val bytes: Long,
 data class UpdateStatus(val busy: Boolean = false, val message: String = "", val progress: Int? = null,
     val release: AndroidRelease? = null, val apk: File? = null)
 
+private const val RESET_BASE = 1_000_000L
+
 internal fun versionCode(name: String): Long? {
     val parts = Regex("^[vV]?(\\d+)\\.(\\d+)\\.(\\d+)$").matchEntire(name)?.groupValues ?: return null
     val values = parts.drop(1).map { it.toLongOrNull() ?: return null }
@@ -137,9 +139,11 @@ internal fun selectAndroidUpdate(releases: JSONArray, currentVersion: Long): And
             for (i in 0 until assets.length()) {
                 val asset = assets.getJSONObject(i)
                 val name = asset.optString("name")
-                val version = Regex("^monitor-([vV]?\\d+\\.\\d+\\.\\d+)-release\\.apk$")
+                // The new filename isolates releases from pre-reset versions, including old 1.x APKs.
+                val prefix = if (currentVersion >= RESET_BASE) "monitor-android-" else "monitor-"
+                val version = Regex("^$prefix([vV]?\\d+\\.\\d+\\.\\d+)-release\\.apk$")
                     .matchEntire(name)?.groupValues?.get(1)?.removePrefix("v")?.removePrefix("V") ?: continue
-                if ((versionCode(version) ?: continue) <= currentVersion) continue
+                if ((versionCode(version) ?: continue) <= currentVersion % RESET_BASE) continue
                 val url = asset.optString("browser_download_url")
                 if (!validAssetUrl(url)) continue
                 var checksumUrl: String? = null

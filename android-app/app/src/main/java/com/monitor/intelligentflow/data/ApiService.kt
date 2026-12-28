@@ -1,5 +1,6 @@
 package com.monitor.intelligentflow.data
 
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
@@ -13,6 +14,8 @@ import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
 
+internal class AnalysisAccessRequired : Exception("请填写采集电脑上的远程访问码")
+
 class MonitorApiService(
     private val baseUrl: String,
     private val username: String = "",
@@ -22,6 +25,27 @@ class MonitorApiService(
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
+
+    // Only the read-only list POST can safely be replayed on a stale pooled connection.
+    private val analysisReader = client.newBuilder().followRedirects(false).retryOnConnectionFailure(true).build()
+    private val analysisWriter = analysisReader.newBuilder().retryOnConnectionFailure(false).build()
+    @Volatile internal var analysisCode = ""
+    internal suspend fun analysis(body: JSONObject): JSONObject = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url("$baseUrl/api/analysis").withAuth()
+            .header("X-Monitor-UI", "analysis").header("X-Monitor-Code", analysisCode)
+            .post(body.toString().toRequestBody(jsonMediaType)).build()
+        val transport = if (body.optString("action") == "list") analysisReader else analysisWriter
+        transport.newCall(request).execute().use { response ->
+            when(response.code) {
+                403 -> throw AnalysisAccessRequired()
+                404 -> error("电脑端不支持智能分析，请更新到 WebAI 版")
+                401 -> error("请在设置中检查服务器账号和密码")
+            }
+            val result = JSONObject(response.body?.string() ?: error("服务器没有返回数据"))
+            if (!response.isSuccessful) error(result.optString("error","请求失败"))
+            result
+        }
+    }
 
     fun close() {
         client.dispatcher.cancelAll()
@@ -52,14 +76,6 @@ class MonitorApiService(
         }
     }
 
-    private suspend fun getBytes(url: String): ByteArray = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url(url).withAuth().build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw Exception("HTTP ${resp.code}")
-            resp.body?.bytes() ?: ByteArray(0)
-        }
-    }
-
     private suspend fun patch(path: String, json: JSONObject): String = withContext(Dispatchers.IO) {
         val body = json.toString().toRequestBody(jsonMediaType)
         val req = Request.Builder().url("$baseUrl$path").withAuth().patch(body).build()
@@ -86,7 +102,16 @@ class MonitorApiService(
         }
     }
 
-    suspend fun checkHealth(): Result<String> = runCatching { get("/api/health") }
+    private val healthClient = client.newBuilder().callTimeout(4, TimeUnit.SECONDS).build()
+    suspend fun checkHealth(): Result<String> = runCatching {
+        withContext(Dispatchers.IO) {
+            val request = Request.Builder().url("$baseUrl/api/health").withAuth().build()
+            healthClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) error("HTTP ${response.code}")
+                response.body?.string().orEmpty()
+            }
+        }
+    }
 
     suspend fun getStats(): Stats {
         val raw = get("/stats")
@@ -317,11 +342,27 @@ class MonitorApiService(
 
     suspend fun downloadRecording(relativePath: String, cacheDir: File): File {
         val recordingsDir = File(cacheDir, "recordings").apply { mkdirs() }
-        val target = File(recordingsDir, relativePath.substringAfterLast('/'))
-        val url = recordingUrl(relativePath)
-        val bytes = getBytes(url)
-        target.writeBytes(bytes)
-        return target
+        return withContext(Dispatchers.IO) {
+            val target = File.createTempFile("play-", ".mp4", recordingsDir)
+            try {
+                val request = Request.Builder().url(recordingUrl(relativePath)).withAuth().build()
+                client.newCall(request).execute().use { response ->
+                    check(response.isSuccessful) { "HTTP ${response.code}" }
+                    val body = response.body ?: error("录像为空")
+                    check(body.contentLength() < recordingsDir.usableSpace) { "缓存空间不足" }
+                    body.byteStream().use { input -> target.outputStream().use { output ->
+                        val buffer = ByteArray(65536)
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            output.write(buffer, 0, n)
+                        }
+                    } }
+                }
+                target
+            } catch (e: Exception) { target.delete(); throw e }
+        }
     }
 
     private fun endpointUrl(path: String): String {

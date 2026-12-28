@@ -18,11 +18,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.rounded.CellTower
-import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Sensors
 import androidx.compose.material.icons.rounded.Settings
@@ -66,7 +66,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.monitor.intelligentflow.data.MonitorApiService
 import com.monitor.intelligentflow.ui.screens.AppUiState
-import com.monitor.intelligentflow.ui.screens.HistoryScreen
+import com.monitor.intelligentflow.ui.screens.AnalysisScreen
 import com.monitor.intelligentflow.ui.screens.MonitorScreen
 import com.monitor.intelligentflow.ui.screens.RecordingsScreen
 import com.monitor.intelligentflow.ui.screens.SettingsScreen
@@ -92,12 +92,176 @@ class MainViewModel(private val repository: AppConfigRepository) : ViewModel() {
     private var _api by mutableStateOf<MonitorApiService?>(null)
     val api: MonitorApiService? get() = _api
 
+    private val manager = repository.context.getSystemService(android.net.ConnectivityManager::class.java)
+    private val routePolicy = RoutePolicy()
+    private var network: android.net.Network? = null
+    private var online = true
+    private var routeEpoch = 0L
+    private var transports: List<Boolean>? = null
+
+    private fun scheduleRoute() {
+        val epoch = ++routeEpoch
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(350)
+            val config = appliedConfig ?: return@launch
+            if (epoch != routeEpoch || !online || !config.adaptive || _uiState.value.isChecking) return@launch
+            val active = manager.activeNetwork ?: return@launch
+            val caps = manager.getNetworkCapabilities(active) ?: return@launch
+            val local = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
+            if (config.pairedLan() != null) {
+                if (local && preferLan(config, true)) return@launch
+                if (epoch != routeEpoch || preferSystemRemote(config)) return@launch
+                if (epoch != routeEpoch) return@launch
+                if (config.mode == TransportMode.SYSTEM && !local) {
+                    failover(config)
+                    return@launch
+                }
+            }
+            connectionMutex.withLock {
+                if (epoch == routeEpoch && appliedConfig == config && !_uiState.value.isChecking)
+                    applyConnection(config)
+            }
+        }
+    }
+
+    private val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(value: android.net.Network) {
+            viewModelScope.launch {
+                online = true
+                network = value
+                transports = null
+                scheduleRoute()
+            }
+        }
+
+        // A VPN can keep the same Network while its Wi-Fi/cellular underlay changes.
+        override fun onCapabilitiesChanged(value: android.net.Network, caps: android.net.NetworkCapabilities) {
+            viewModelScope.launch {
+                if (network != value) return@launch
+                val next = listOf(android.net.NetworkCapabilities.TRANSPORT_WIFI,
+                    android.net.NetworkCapabilities.TRANSPORT_ETHERNET,
+                    android.net.NetworkCapabilities.TRANSPORT_CELLULAR,
+                    android.net.NetworkCapabilities.TRANSPORT_VPN).map { caps.hasTransport(it) }
+                if (transports != next) {
+                    transports = next
+                    scheduleRoute()
+                }
+            }
+        }
+
+        override fun onLost(value: android.net.Network) {
+            viewModelScope.launch {
+                if (network == value) {
+                    routeEpoch++
+                    online = false
+                    _uiState.update { it.copy(lastHealthSummary = null) }
+                }
+            }
+        }
+    }
+    override fun onCleared() {
+        manager.unregisterNetworkCallback(callback)
+        _api?.close()
+        super.onCleared()
+    }
+
+    private suspend fun preferSystemRemote(config: AppConfig): Boolean {
+        val paired = repository.pairedComputer ?: return false
+        val active = manager.activeNetwork ?: return false
+        val epoch = routeEpoch
+        val remote = withContext(Dispatchers.IO) {
+            paired.systemRemote(config) { hostname ->
+                try {
+                    active.getAllByName(hostname).firstOrNull { it is java.net.Inet4Address }?.hostAddress
+                } catch (_: java.net.UnknownHostException) { null }
+            }?.takeIf { it.probeComputer(active) }
+        } ?: return false
+        return connectionMutex.withLock {
+            if (epoch != routeEpoch || appliedConfig != config || _uiState.value.isChecking || !online)
+                return@withLock false
+            applyConnection(config, remote)
+            _api != null
+        }
+    }
+
+    private suspend fun preferLan(config: AppConfig, refresh: Boolean = false): Boolean {
+        if ((!refresh && config.mode == TransportMode.SYSTEM && !_uiState.value.systemRemote) ||
+            !online || _uiState.value.isChecking) return false
+        val epoch = routeEpoch
+        val lan = config.pairedLan() ?: return false
+        val caps = manager.getNetworkCapabilities(manager.activeNetwork) ?: return false
+        if (!caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) &&
+            !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)) return false
+        if (!withContext(Dispatchers.IO) { lan.probeComputer(manager.activeNetwork) }) return false
+        return connectionMutex.withLock {
+            if (epoch != routeEpoch || appliedConfig != config || _uiState.value.isChecking || !online) return@withLock false
+            if (lan != config) repository.save(lan)
+            applyConnection(lan)
+            true
+        }
+    }
+
+    private suspend fun failover(original: AppConfig) = connectionMutex.withLock {
+        if (_uiState.value.isChecking || original != appliedConfig || !online) return@withLock
+        val epoch = routeEpoch
+        val choices = original.alternatives()
+        if (choices.isEmpty()) return@withLock
+        _uiState.update { it.copy(switching = true) }
+        var switched = false
+        try {
+            for (option in choices) {
+                if (epoch != routeEpoch || _uiState.value.isChecking || !online) break
+                var candidate: MonitorApiService? = null
+                try {
+                    withContext(Dispatchers.IO) { EmbeddedTransport.configure(repository.context, option) }
+                    val ready = kotlinx.coroutines.withTimeoutOrNull(12_000) {
+                        while (epoch == routeEpoch && EmbeddedTransport.status.value.enabled &&
+                            !EmbeddedTransport.status.value.ready && EmbeddedTransport.status.value.authUrl.isBlank())
+                            kotlinx.coroutines.delay(200)
+                        epoch == routeEpoch && (!EmbeddedTransport.status.value.enabled || EmbeddedTransport.status.value.ready)
+                    } ?: false
+                    if (epoch != routeEpoch || _uiState.value.isChecking) continue
+                    if (!ready) {
+                        // Keep the last login session alive so the user can approve the new phone.
+                        if (original.mode == TransportMode.SYSTEM && original.pairedLan() != null &&
+                            option.mode == TransportMode.TAILSCALE && EmbeddedTransport.status.value.authUrl.isNotBlank()) {
+                            repository.save(option)
+                            applyConnection(option)
+                            switched = true
+                            break
+                        }
+                        continue
+                    }
+                    candidate = MonitorApiService(option.baseUrl,option.username,option.password)
+                    val summary = candidate.checkHealth().getOrThrow()
+                    val server = org.json.JSONObject(summary).optString("computer_name").trim()
+                    if (epoch != routeEpoch || !server.equals(original.profile().serverName, true) || _uiState.value.isChecking) continue
+                    val selected = option.withConnectionHints(summary)
+                    repository.save(selected)
+                    appliedConfig = selected
+                    _api?.close()
+                    _api = candidate
+                    switched = true
+                    _uiState.update { it.copy(config = selected, systemRemote = false, lastHealthSummary = summary, errorMessage = null) }
+                    break
+                } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                catch (_: Exception) { /* The next saved profile has its own credentials. */ }
+                finally { if (!switched) candidate?.close() }
+            }
+        } finally {
+            if (!switched) applyConnection(original)
+            _uiState.update { it.copy(switching = false) }
+        }
+    }
+
     init {
+        manager.registerDefaultNetworkCallback(callback)
         viewModelScope.launch {
             EmbeddedTransport.status.collect { network ->
                 val becameReady = network.ready && !_uiState.value.networkStatus.ready
                 _uiState.value = _uiState.value.copy(networkStatus = network)
-                if (becameReady && !_uiState.value.isChecking) {
+                if (becameReady && !_uiState.value.isChecking && !_uiState.value.switching) {
                     val checkedApi = _api
                     checkedApi?.checkHealth()?.let { result ->
                         if (_api === checkedApi) {
@@ -109,11 +273,29 @@ class MainViewModel(private val repository: AppConfigRepository) : ViewModel() {
             }
         }
         viewModelScope.launch {
+            var nextLanProbe = 0L
             while (true) {
-                kotlinx.coroutines.delay(30_000)
-                val checkedApi = _api ?: continue
-                if (_uiState.value.isChecking || (_uiState.value.networkStatus.enabled && !_uiState.value.networkStatus.ready)) continue
-                checkedApi.checkHealth().getOrNull()?.let { syncConnectionHints(checkedApi, it) }
+                kotlinx.coroutines.delay(if (_uiState.value.lastHealthSummary == null) 5_000 else 12_000)
+                val config = appliedConfig ?: continue
+                if (!online || _uiState.value.isChecking || !config.isConfigured) continue
+                val now = android.os.SystemClock.elapsedRealtime()
+                if ((config.mode != TransportMode.SYSTEM || _uiState.value.systemRemote) && now >= nextLanProbe) {
+                    nextLanProbe = now + if (_uiState.value.lastHealthSummary == null) 15_000 else 60_000
+                    if (preferLan(config)) continue
+                }
+                val checkedApi = _api
+                val status = _uiState.value.networkStatus
+                if (config.mode == TransportMode.TAILSCALE && !status.ready && status.authUrl.isNotBlank()) continue
+                val result = if (checkedApi == null || (status.enabled && !status.ready))
+                    Result.failure<String>(java.io.IOException("等待网络就绪")) else checkedApi.checkHealth()
+                if (checkedApi !== _api || config != appliedConfig || _uiState.value.isChecking || _uiState.value.switching) continue
+                _uiState.update { it.copy(lastHealthSummary = result.getOrNull()) }
+                if (checkedApi != null) result.getOrNull()?.let { syncConnectionHints(checkedApi, it) }
+                if (routePolicy.sample(android.os.SystemClock.elapsedRealtime(), result.exceptionOrNull())) {
+                    if (checkedApi == null && config.alternatives().isEmpty()) {
+                        connectionMutex.withLock { if (appliedConfig == config) applyConnection(config) }
+                    } else if (!preferSystemRemote(config)) failover(config)
+                }
             }
         }
         checkForUpdates()
@@ -121,7 +303,10 @@ class MainViewModel(private val repository: AppConfigRepository) : ViewModel() {
             repository.configFlow.collect { config ->
                 connectionMutex.withLock {
                     val previous = appliedConfig
-                    if (previous == null || !config.sameActiveConnection(previous) || (_api == null && config.isConfigured)) applyConnection(config)
+                    if (previous == null || !config.sameActiveConnection(previous) || (_api == null && config.isConfigured)) {
+                        applyConnection(config)
+                        if (previous == null && config.pairedLan() != null) scheduleRoute()
+                    }
                     else {
                         appliedConfig = config
                         _uiState.update { it.copy(config = config, isConfigured = config.isConfigured) }
@@ -133,22 +318,26 @@ class MainViewModel(private val repository: AppConfigRepository) : ViewModel() {
 
     private suspend fun syncConnectionHints(checkedApi: MonitorApiService, health: String) {
         connectionMutex.withLock {
-            if (_api !== checkedApi) return
+            if (_api !== checkedApi || _uiState.value.systemRemote) return
             val current = _uiState.value.config
             val updated = current.withConnectionHints(health)
             if (updated != current) repository.save(updated)
         }
     }
 
-    private suspend fun applyConnection(config: AppConfig) {
-        _uiState.update { it.copy(config = config, isConfigured = config.isConfigured, errorMessage = null) }
+    private suspend fun applyConnection(config: AppConfig, route: AppConfig = config) {
+        val sameComputer = config.pairedLan() != null && appliedConfig?.lanBinding == config.lanBinding &&
+            appliedConfig?.pairedLan() != null
+        val code = if (sameComputer) _api?.analysisCode.orEmpty() else ""
+        _uiState.update { it.copy(config = config, systemRemote = route.systemRelayIp.isNotEmpty(), isConfigured = config.isConfigured, errorMessage = null) }
+        appliedConfig = config
         _api?.close()
         _api = null
         _uiState.update { it.copy(lastHealthSummary = null) }
         try {
-            withContext(Dispatchers.IO) { EmbeddedTransport.configure(repository.context, config) }
-            if (config.isConfigured) {
-                _api = MonitorApiService(config.baseUrl, config.username, config.password)
+            withContext(Dispatchers.IO) { EmbeddedTransport.configure(repository.context, route) }
+            if (route.isConfigured) {
+                _api = MonitorApiService(route.baseUrl, route.username, route.password).also { it.analysisCode = code }
                 if (!_uiState.value.isChecking) {
                     val createdApi = _api!!
                     viewModelScope.launch {
@@ -188,9 +377,9 @@ class MainViewModel(private val repository: AppConfigRepository) : ViewModel() {
             _uiState.update { it.copy(isChecking = true, errorMessage = null, lastHealthSummary = null) }
             try {
                 // Persist before joining: first-time Tailscale login can finish later.
-                repository.save(config)
                 connectionMutex.withLock {
-                    if (config != appliedConfig || _api == null) applyConnection(config)
+                    repository.save(config)
+                    if (config != appliedConfig || _api == null || _uiState.value.systemRemote) applyConnection(config)
                 }
                 if (loginOnly) return@launch
                 val testApi = _api ?: error(_uiState.value.errorMessage ?: "连接尚未初始化")
@@ -288,7 +477,7 @@ private enum class AppTab(
     val selectedIcon: ImageVector
 ) {
     Monitor("监控", Icons.Rounded.Sensors, Icons.Rounded.CellTower),
-    History("记录", Icons.Outlined.History, Icons.Rounded.History),
+    Analysis("智能分析", Icons.Outlined.People, Icons.Rounded.People),
     Recordings("录像", Icons.Outlined.VideoLibrary, Icons.Rounded.VideoLibrary),
     Settings("设置", Icons.Outlined.Settings, Icons.Rounded.Settings)
 }
@@ -303,6 +492,14 @@ private fun MonitorApp(vm: MainViewModel) {
 
     LaunchedEffect(uiState.isChecking) {
         if (uiState.isChecking) selectedTab = AppTab.Settings
+    }
+    val login = uiState.networkStatus.authUrl
+    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+    LaunchedEffect(login, uiState.switching) {
+        if (!uiState.switching && login.startsWith("https://") && uiState.config.mode == TransportMode.TAILSCALE &&
+            snackbarHostState.showSnackbar("首次远程连接需要授权这部手机", actionLabel = "登录",
+                duration = androidx.compose.material3.SnackbarDuration.Indefinite) ==
+                androidx.compose.material3.SnackbarResult.ActionPerformed) uriHandler.openUri(login)
     }
     LaunchedEffect(uiState.networkStatus.message) {
         if (uiState.networkStatus.message.startsWith("等待网络授权")) {
@@ -358,7 +555,7 @@ private fun MonitorApp(vm: MainViewModel) {
                             }
                             Spacer(Modifier.size(9.dp))
                             Text(
-                                text = "实时监控",
+                                text = if (selectedTab == AppTab.Monitor) "实时监控" else selectedTab.title,
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = MaterialTheme.colorScheme.onBackground,
@@ -372,11 +569,16 @@ private fun MonitorApp(vm: MainViewModel) {
                                 Modifier
                                     .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.tertiary)
+                                    .background(if (uiState.lastHealthSummary != null) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outline)
                             )
                             Spacer(Modifier.size(6.dp))
                             Text(
-                                if (uiState.config.mode != TransportMode.SYSTEM && !uiState.networkStatus.ready) "连接中" else "服务已配置",
+                                when {
+                                    uiState.switching -> "切换线路中"
+                                    uiState.lastHealthSummary == null -> "连接中"
+                                    uiState.systemRemote -> "Tailscale · 系统"
+                                    else -> uiState.config.mode.label
+                                },
                                 color = MaterialTheme.colorScheme.tertiary,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold
@@ -403,13 +605,16 @@ private fun MonitorApp(vm: MainViewModel) {
             val contentModifier = if (isFullscreen) Modifier
             else Modifier.padding(innerPadding).padding(bottom = 80.dp)
 
-            when (selectedTab) {
+            if (uiState.switching) {
+                Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) { Text("正在尝试备用线路…") }
+            } else when (selectedTab) {
                 AppTab.Monitor -> MonitorScreen(
                     api = api,
                     modifier = contentModifier,
+                    adaptive = uiState.config.adaptive,
                     onFullscreenChange = { isFullscreen = it }
                 )
-                AppTab.History -> HistoryScreen(
+                AppTab.Analysis -> AnalysisScreen(
                     api = api,
                     modifier = Modifier.padding(innerPadding).padding(bottom = 80.dp)
                 )
