@@ -127,8 +127,14 @@ fn enumerate(bind: &str) -> Vec<ConnectionEndpoint> {
                                         network_id: Some(id),
                                     });
                                 }
-                            } else if lower.contains("tailscale") && winsock &&
-                                TcpStream::connect_timeout(&SocketAddr::new(ip.into(), 443), Duration::from_millis(500)).is_ok() {
+                            } else if lower.contains("tailscale")
+                                && winsock
+                                && TcpStream::connect_timeout(
+                                    &SocketAddr::new(ip.into(), 443),
+                                    Duration::from_millis(500),
+                                )
+                                .is_ok()
+                            {
                                 let mut hostname = [0u16; 1025];
                                 if unsafe {
                                     GetNameInfoW(

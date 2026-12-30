@@ -20,6 +20,12 @@ use tokio::sync::watch;
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
 
 fn main() -> Result<()> {
+    // GPUI and the HTTPS service can enable both ring and aws-lc in one process.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    #[cfg(all(feature = "desktop", debug_assertions))]
+    if env::args().any(|arg| arg == "--hardware-check") {
+        return native_ui::hardware_check();
+    }
     if env::args().any(|argument| argument == "--version") {
         println!("{}", env!("CARGO_PKG_VERSION"));
         return Ok(());
@@ -29,6 +35,11 @@ fn main() -> Result<()> {
         println!("{}", startup::menu_label());
         return Ok(());
     }
+    let _instance = if env::args().any(|arg| arg.starts_with("--set-bind=")) {
+        None
+    } else {
+        Some(native_ui::acquire_instance()?)
+    };
     let paths = AppPaths::discover()?;
     paths.ensure()?;
     let file_appender = tracing_appender::rolling::daily(&paths.logs, "monitor-native.log");
@@ -45,6 +56,9 @@ fn main() -> Result<()> {
         )
         .init();
 
+    if let Err(e) = monitor_media::ai::host::init(paths.data.clone()) {
+        tracing::warn!(%e, "AI unavailable");
+    }
     let repository_root = find_legacy_root().unwrap_or_else(|| PathBuf::from(r"D:\mywork\monitor"));
     migrate_legacy(&paths, &repository_root)?;
     let mut settings = load_or_create_settings(&paths)?;
@@ -72,7 +86,7 @@ fn main() -> Result<()> {
     let audio_sink = audio.clone();
     let mut media = MediaService::start(
         settings.clone(),
-        Some(Arc::new(move |jpeg| preview_sink.publish(jpeg))),
+        Some(Arc::new(move |jpeg| preview_sink.publish_frame(jpeg))),
         Some(Arc::new(move |pcm| audio_sink.publish(pcm))),
     )?;
     let runtime_status = media.status();
@@ -81,7 +95,7 @@ fn main() -> Result<()> {
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
     let web_state = WebState {
-        settings,
+        settings: settings.clone(),
         paths: paths.clone(),
         repository,
         runtime: runtime_status.clone(),
@@ -90,26 +104,32 @@ fn main() -> Result<()> {
         remote_preview: RemotePreviewHub::default(),
         audio,
     };
-    let web_thread = std::thread::Builder::new()
-        .name("monitor-web-host".into())
-        .spawn(move || -> Result<()> {
-            let runtime = tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .thread_name("monitor-async")
-                .build()?;
-            runtime.block_on(monitor_web::serve(web_state, shutdown_rx))
-        })?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_name("monitor-async")
+        .build()?;
+    #[cfg(feature = "desktop")]
+    let desktop = (web_state.clone(), runtime.handle().clone());
+    let web_thread = runtime.spawn(monitor_web::serve(web_state, shutdown_rx));
 
     tracing::info!("CameraMonitor Rust native runtime started");
-    native_ui::run_tray(controller, runtime_status, recording_root, dashboard_url)?;
+    let ui_result = native_ui::run_tray(
+        controller,
+        settings,
+        runtime_status,
+        recording_root,
+        dashboard_url,
+        #[cfg(feature = "desktop")]
+        desktop,
+    );
     let _ = shutdown_tx.send(true);
-    match web_thread.join() {
+    match runtime.block_on(web_thread) {
         Ok(result) => result?,
         Err(_) => tracing::error!("web host thread panicked"),
     }
     media.shutdown();
     tracing::info!("CameraMonitor stopped cleanly");
-    Ok(())
+    ui_result
 }
 
 fn dashboard_url(bind_address: &str) -> String {

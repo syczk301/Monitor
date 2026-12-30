@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+monitor-ai = { path = "../monitor-ai" }
 anyhow.workspace = true
 chrono.workspace = true
 crossbeam-channel.workspace = true

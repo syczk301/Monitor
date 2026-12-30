@@ -1,17 +1,19 @@
 # Camera Monitor
 
-Camera Monitor is a native Windows monitoring and continuous-recording application written in Rust. The production runtime is a single `CameraMonitor.exe` and does not start Python, OpenCV, FFmpeg, Node, .NET, or an AI model.
+Camera Monitor is a native Windows monitoring and continuous-recording application written in Rust. Both PCs use the same [Rust + GPUI package](windows-native/README.md#hardware-h264-preview-in-gpui). The desktop client can stream and view cameras. It uses a bundled FFmpeg helper for hardware H.264 preview.
 
 The companion Android app provides live video, audio and recording access, with embedded ZeroTier and Tailscale connections.
 
-## Download — Windows 4.9.7 / Android 1.0.1
+## Download — Windows and Android 1.0.1
 
-See the [Windows 4.9.7 release](https://github.com/syczk301/Monitor/releases/tag/4.9.7) and the [Android 1.0.1 release](https://github.com/syczk301/Monitor/releases/tag/1.0.1).
+[Release notes and SHA-256 checksums](https://github.com/syczk301/Monitor/releases/tag/1.0.1)
 
-| Platform | Download | Update from an installed version |
+| Platform | Download | Installation |
 | --- | --- | --- |
-| Windows x64 | [MSI installer](https://github.com/syczk301/Monitor/releases/download/4.9.7/CameraMonitor-4.9.7-x64.msi) | Tray menu → Check for updates |
+| Windows x64 | [Complete ZIP](https://github.com/syczk301/Monitor/releases/download/1.0.1/CameraMonitor-1.0.1-Windows-x64.zip) | Exit the tray app and extract the complete folder. Run CameraMonitor.exe. |
 | Android | [APK](https://github.com/syczk301/Monitor/releases/download/1.0.1/monitor-android-1.0.1-release.apk) | Settings → Check for updates |
+
+Windows **1.0.1** records AAC from the matching USB microphone on the direct 4K UVC path, even when live monitoring is muted. See [recording details](windows-native/README.md#uvc-recording-with-aac). The standalone EXE only updates existing GPUI installations with compatible supporting files.
 
 Android **1.0.1** uses the phone’s connected Tailscale VPN for paired computers. Keep Tailscale DNS enabled. Install over 1.0.0 to preserve pairing. Users of the previous 4.x series should download and install the APK manually. See the [Android setup notes](android-app/README.md).
 
@@ -20,7 +22,12 @@ Version 4.9.7 learns the computer's ZeroTier and Tailscale server addresses and 
 ## Repository layout
 
 - `windows-native/` — Rust workspace, embedded web interface, tray resources, MSI source, and release artifacts.
+- `windows-native/dist/` — locally packaged Windows downloads. The folder may be empty on a fresh checkout.
+- `windows-native/target/rust-gpui-layout/` — local desktop deployment used by the running camera service. Keep this directory when clearing compiler caches. A full `cargo clean` also removes the deployment and the model cache in `target/ai/`.
 - `android-app/` — Android client source.
+- `android-app/dist/` — packaged Android builds and checksums.
+- `docs/` — release notes, external access instructions and [Android design checks](docs/android-design-qa-4.6.1.md). Windows-specific references include the [ZeroTier HTTPS guide](windows-native/docs/HTTPS-ZEROTIER.md).
+- `.test-runs/` — local test fixtures, Android toolchains and offline dependencies. Dated `archive-*` directories hold earlier test results, screenshots and diagnostics.
 - `scripts/` — Caddy and Tailscale external-access helpers.
 - `data/monitor.db` — retained only for one-time migration of historical data.
 - `Caddyfile` — authenticated reverse proxy from port 8080 to the native service on port 8000.

@@ -1,3 +1,8 @@
+#[cfg(feature = "desktop")]
+mod desktop;
+#[cfg(all(feature = "desktop", debug_assertions))]
+pub(crate) use desktop::hardware_check;
+
 use anyhow::{Result, bail};
 use monitor_media::{MediaController, RuntimeStatus};
 use monitor_storage::RecordingMode;
@@ -46,6 +51,7 @@ const CMD_TOGGLE_STARTUP: usize = 1009;
 
 struct UiState {
     media: MediaController,
+    settings: Arc<RwLock<monitor_storage::Settings>>,
     runtime: Arc<RwLock<RuntimeStatus>>,
     recording_root: PathBuf,
     dashboard_url: String,
@@ -53,25 +59,43 @@ struct UiState {
 
 static UI_STATE: OnceLock<Mutex<UiState>> = OnceLock::new();
 
-pub fn run_tray(
-    media: MediaController,
-    runtime: Arc<RwLock<RuntimeStatus>>,
-    recording_root: PathBuf,
-    dashboard_url: String,
-) -> Result<()> {
+// Hold the instance lock across settings migration, media startup and shutdown.
+pub(crate) struct Instance(windows::Win32::Foundation::HANDLE);
+impl Drop for Instance {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+pub(crate) fn acquire_instance() -> Result<Instance> {
     let mutex = unsafe {
         CreateMutexW(
             None,
-            true,
+            false,
             w!("Local\\CameraMonitor.RustNative.SingleInstance"),
         )?
     };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        unsafe { CloseHandle(mutex)? };
         bail!("CameraMonitor is already running");
     }
+    Ok(Instance(mutex))
+}
+
+pub fn run_tray(
+    media: MediaController,
+    settings: Arc<RwLock<monitor_storage::Settings>>,
+    runtime: Arc<RwLock<RuntimeStatus>>,
+    recording_root: PathBuf,
+    dashboard_url: String,
+    #[cfg(feature = "desktop")] desktop: (monitor_web::WebState, tokio::runtime::Handle),
+) -> Result<()> {
     UI_STATE
         .set(Mutex::new(UiState {
             media,
+            settings,
             runtime,
             recording_root,
             dashboard_url,
@@ -110,6 +134,20 @@ pub fn run_tray(
     };
     add_tray_icon(hwnd)?;
 
+    // GPUI's Windows dispatcher also pumps messages for our hidden tray HWND.
+    #[cfg(feature = "desktop")]
+    if !std::env::args().any(|arg| arg == "--tray-only") {
+        desktop::run(desktop);
+    } else {
+        pump_messages();
+    }
+    #[cfg(not(feature = "desktop"))]
+    pump_messages();
+    delete_tray_icon(hwnd);
+    Ok(())
+}
+
+fn pump_messages() {
     let mut message = MSG::default();
     while unsafe { GetMessageW(&mut message, None, 0, 0) }.as_bool() {
         unsafe {
@@ -117,9 +155,6 @@ pub fn run_tray(
             DispatchMessageW(&message);
         }
     }
-    delete_tray_icon(hwnd);
-    unsafe { CloseHandle(mutex)? };
-    Ok(())
 }
 
 fn add_tray_icon(hwnd: HWND) -> Result<()> {
@@ -325,20 +360,39 @@ fn handle_command(command: usize) {
 }
 
 fn set_recording(mode: RecordingMode) {
-    if let Some(state) = UI_STATE.get().and_then(|s| s.lock().ok()) {
-        if let Err(error) = state.media.set_mode(mode) {
-            message_box(&format!("切换录像失败：{error}"));
+    let Some((media, settings)) = UI_STATE
+        .get()
+        .and_then(|s| s.lock().ok())
+        .map(|s| (s.media.clone(), s.settings.clone()))
+    else {
+        return;
+    };
+    // Keep the web dashboard and Android status in sync with session overrides.
+    match media.set_mode(mode.clone()) {
+        Ok(()) => {
+            if let Ok(mut current) = settings.write() {
+                current.recording_mode = mode;
+            }
         }
+        Err(error) => message_box(&format!("切换录像失败：{error}")),
     }
 }
 
 fn open_dashboard() {
+    #[cfg(feature = "desktop")]
+    if desktop::restore() {
+        return;
+    }
+    open_web("");
+}
+
+fn open_web(path: &str) {
     if let Some(url) = UI_STATE
         .get()
         .and_then(|state| state.lock().ok())
         .map(|state| state.dashboard_url.clone())
     {
-        shell_open(&url);
+        shell_open(&format!("{url}{path}"));
     }
 }
 fn show_status() {

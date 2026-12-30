@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>设备管理</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0; background:#101925; color:#e7eef7; font:14px/1.6 "Microsoft YaHei UI",sans-serif; color-scheme:dark }
+main { max-width:1140px; margin:auto; padding:24px; display:grid; gap:20px; grid-template-columns:1.2fr 1fr; align-items:start }
+section { background:#172435; padding:22px; border:1px solid #2a394b; border-radius:12px; min-width:0 }
+h2 { font-size:17px; margin:0 0 14px }
+p,label,small { color:#aebed0 }
+form { display:grid; gap:14px }
+input,select,button { display:block; width:100%; border:1px solid #384a61; border-radius:6px; background:#101925; color:inherit; padding:10px; font:inherit; margin-top:5px }
+button { background:#54dfb4; color:#092b25; border:none; cursor:pointer; font-weight:bold }
+button:disabled { opacity:.5; cursor:wait }
+.row { display:flex; gap:12px }
+.row label { flex:1; min-width:0 }
+#days { display:flex; justify-content:space-between; gap:4px; flex-wrap:wrap }
+input[type=checkbox] { display:inline; width:auto; accent-color:#54dfb4 }
+output { display:block; margin-top:10px; color:#54dfb4; overflow-wrap:anywhere }
+output.error { color:#ff8383 }
+#nodes button { background:#243348; text-align:left; color:#e7eef7; font-weight:normal; overflow-wrap:anywhere }
+#nodes small { display:block }
+#remote { grid-column:1/-1 }
+#remote form { grid-template-columns:1fr 1.6fr auto; align-items:end }
+#remote form button { padding:11px 20px }
+@media(max-width:850px) { main,#remote form { grid-template-columns:1fr } }
+</style>
+<a class="side-nav" style="display:inline-block;margin:20px 24px 0;color:#54dfb4" href="/">返回监控台</a><a style="color:#54dfb4" href="/analysis">智能分析</a>
+<main>
+<section>
+  <h2>摄像头参数</h2>
+  <label>监控台当前设备<select id="camera" disabled></select></label>
+  <p>切换后同步更新监控台。调整参数会重启所选设备的采集。</p>
+  <form id="capture">
+    <label>分辨率<select id="resolution">
+      <option>640x480</option><option>1280x720</option><option>1920x1080</option><option>2560x1440</option><option>3840x2160</option>
+    </select></label>
+    <div class="row">
+      <label>帧率 (FPS)<select id="fps"><option>5</option><option>15</option><option>30</option><option>60</option></select></label>
+      <label>录像码率 (Mbps)<select id="bitrate"><option>2</option><option>4</option><option>8</option></select></label>
+    </div>
+    <button disabled>应用参数</button>
+  </form>
+  <output></output>
+</section>
+<section>
+  <h2>本机录像计划</h2>
+  <form id="mode">
+    <label>录像模式<select id="record">
+      <option value="off">关闭录像</option><option value="continuous">持续录像</option><option value="schedule">定时录像</option>
+    </select></label>
+    <button disabled>保存录像模式</button>
+  </form>
+  <form id="schedule">
+    <div class="row">
+      <label>开始时间<input id="start" type="time" required></label>
+      <label>结束时间<input id="end" type="time" required></label>
+    </div>
+    <div id="days"></div>
+    <small>不选星期表示每天。结束早于开始表示跨午夜。</small>
+    <button disabled>保存时段</button>
+  </form>
+  <output></output>
+</section>
+<section id="remote">
+  <h2>远程电脑</h2>
+  <div id="nodes"></div>
+  <p>选择已有地址可修改名称。添加后在监控台选择远程摄像头。</p>
+  <form id="node">
+    <label>名称<input id="name" required maxlength="80" placeholder="例如 办公室"></label>
+    <label>HTTPS 地址<input id="address" required placeholder="https://主机地址:8000"></label>
+    <button>保存电脑</button>
+  </form>
+  <output></output>
+</section>
+</main>
+<script>
+const el = id => document.getElementById(id);
+async function api(path, payload) {
+  const response = await fetch("/api/" + path, payload === undefined ? {cache:"no-store"} : {
+    method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(payload)
+  });
+  const data = await response.json();
+  if (!response.ok) throw Error(data.detail || response.status);
+  return data;
+}
+function report(id, text, failed = false) {
+  const output = el(id).closest("section").querySelector("output");
+  output.classList.toggle("error", failed);
+  output.textContent = text;
+}
+function submit(id, action) {
+  const form = el(id);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const button = form.querySelector("button");
+    button.disabled = true;
+    report(id,"正在保存…");
+    try { await action(); report(id,"已保存"); }
+    catch (error) { report(id,error.message,true); }
+    finally { button.disabled = false; }
+  };
+}
+function fill(id, value) {
+  const field = el(id);
+  if (![...field.options].some(o => o.value === String(value))) field.add(new Option(value, value));
+  field.value = value;
+}
+async function loadCamera() {
+  const current = await api("selected_capture_info");
+  fill("resolution", current.requested_width + "x" + current.requested_height);
+  fill("fps", current.target_fps);
+  fill("bitrate", current.requested_bitrate / 1000000);
+  el("capture").querySelector("button").disabled = false;
+}
+async function cameras() {
+  const list = await api("cameras");
+  const camera = el("camera");
+  camera.replaceChildren(new Option("选择摄像头", ""), ...list.cameras.map(device => {
+    const option = new Option(device.name, device.id);
+    option.disabled = !device.online;
+    return option;
+  }));
+  camera.options[0].disabled = true;
+  camera.value = list.selected_id;
+  camera.disabled = false;
+  el("capture").querySelector("button").disabled = true;
+  if (camera.value) await loadCamera();
+}
+el("camera").onchange = async function() {
+  this.disabled = true;
+  el("capture").querySelector("button").disabled = true;
+  report("capture","正在切换…");
+  try {
+    await api("cameras", {camera_id:this.value});
+    await loadCamera();
+    report("capture","设备已切换");
+  } catch (error) { report("capture",error.message,true); this.value = ""; }
+  finally { this.disabled = false; }
+};
+submit("capture", async () => {
+  const [width,height] = el("resolution").value.split("x").map(Number);
+  const {selected_id} = await api("cameras");
+  if (!selected_id || selected_id !== el("camera").value) throw Error("当前设备已改变，请刷新后重试");
+  await api("camera_settings",{width,height,fps:+el("fps").value,bitrate:Math.round(+el("bitrate").value*1000000)});
+});
+async function plan() {
+  const {mode,schedule} = await api("recording_schedule");
+  el("record").value = mode;
+  el("start").value = schedule.start;
+  el("end").value = schedule.end;
+  [..."一二三四五六日"].forEach((name,index) => {
+    const label = document.createElement("label");
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.value = index + 1;
+    check.checked = schedule.days.includes(index + 1);
+    label.append(check, name);
+    el("days").append(label);
+  });
+  for (const id of ["mode","schedule"]) el(id).querySelector("button").disabled = false;
+}
+submit("mode", () => api("recording_mode", {mode:el("record").value}));
+submit("schedule", () => api("recording_schedule", {
+  start:el("start").value, end:el("end").value,
+  days:[...document.querySelectorAll("#days input:checked")].map(check => +check.value)
+}));
+async function nodes() {
+  const {nodes} = await api("remote_nodes");
+  el("nodes").replaceChildren(...nodes.map(node => {
+    const button = document.createElement("button");
+    const address = document.createElement("small");
+    address.textContent = node.address;
+    button.append(node.name, address);
+    button.onclick = () => {
+      el("name").value = node.name;
+      el("address").value = node.address;
+      el("name").focus();
+    };
+    return button;
+  }));
+}
+submit("node", async () => {
+  await api("remote_nodes",{name:el("name").value.trim(),address:el("address").value.trim()});
+  await nodes();
+  el("node").reset();
+  cameras().catch(error => report("capture", error.message, true));
+});
+for (const [id, load] of [["capture",cameras],["mode",plan],["node",nodes]]) {
+  load().catch(error => report(id, error.message, true));
+}
+</script>
+</html>

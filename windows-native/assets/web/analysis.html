@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>智能分析 · 智能监控</title><link rel="icon" href="/api/tray-icon">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6fb;color:#192c49;font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;--line:#dce5f2;--blue:#2861cd;--muted:#586d88}
+a,button,input,select{font:inherit;color:inherit}a{text-decoration:none}button,select,input{padding:7px 13px;border:1px solid var(--line);background:white;border-radius:8px;min-height:36px}button,select{cursor:pointer}button:hover,nav a:hover{background:#eff5ff;color:var(--blue)}button:disabled{opacity:.45;cursor:default}button.primary,button.active{background:var(--blue);border-color:var(--blue);color:white}
+button.danger,#error{color:#b02742}button.link{color:#245fc7;background:#edf4ff;border-color:#cddfff}button:focus-visible,a:focus-visible{outline:3px solid #82afff}h1,h2,p{margin:0}h1{font-size:23px}h2{font-size:17px}small,.sub,time{font-size:13px;color:var(--muted)}[hidden]{display:none!important}
+nav{position:fixed;inset:0 auto 0 0;width:178px;padding:18px 12px;background:white;border-right:1px solid var(--line)}nav a,.brand{display:flex;align-items:center;gap:12px;padding:14px;border-radius:9px;margin-bottom:5px;font-size:15px;font-weight:550}nav a.current{color:var(--blue);background:#e9f1ff}svg{width:20px;height:20px;vertical-align:middle;flex:none}.brand{font-weight:700;font-size:18px;gap:9px;padding:6px 8px 22px}.brand img{width:36px;height:36px;border-radius:9px}
+main{margin-left:178px;padding:26px clamp(16px,3vw,48px) 58px;max-width:1620px}.line,.tools,.item,.actions,.stats,.modes,.page{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.line,.page{justify-content:space-between}header{margin-bottom:20px}
+.panel,dialog{background:white;border:1px solid var(--line);border-radius:14px;padding:20px;box-shadow:0 3px 12px #24477905}.panel{margin:14px 0}.modes{gap:6px}.stats{gap:10px 20px;color:var(--muted);margin:16px 0 9px;font-variant-numeric:tabular-nums}.stats b{color:#20487b}.pill{display:inline-flex;padding:3px 10px;border-radius:20px;font-size:12px;color:#16664e;background:#e6f6ef;align-items:center;gap:6px}.pill:before{content:'';width:7px;height:7px;background:currentColor;border-radius:50%}.off{color:var(--muted);background:#eef2f8}.group,.item{border:1px solid var(--line);border-radius:11px;padding:13px;margin-top:10px;gap:15px}.group{background:#f6f9ff;border-color:#cfddf6}.group .item{background:white;margin-top:10px}.item:hover{border-color:#b1c9ef}.info{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}.info b{font-size:16px}.info p{margin:3px 0}.actions{gap:7px}.photo{width:68px;height:82px;background:#edf2f9;object-fit:contain;border-radius:8px;display:grid;place-items:center;color:var(--muted);font-size:12px;flex:none}.photo[src]{cursor:zoom-in}.page{padding:12px 0 0}.empty{padding:56px 16px;text-align:center;color:var(--muted)}.empty svg{display:block;margin:0 auto 14px;width:36px;height:36px;color:#7799c8}
+dialog{width:min(450px,94vw);max-height:90vh;color:inherit;overflow:auto}dialog::backdrop{background:#13264573}dialog p{margin:14px 0;white-space:pre-line;overflow-wrap:anywhere}dialog input{width:100%;margin-bottom:12px}dialog .actions{justify-content:flex-end}dialog.video{width:min(930px,96vw)}video{width:100%;max-height:65vh;background:#102137}dialog img{display:block;max-width:100%;max-height:56vh;margin:14px auto;width:240px;object-fit:contain}#error{margin:8px 0}#note{color:#12694c}#gate input{width:min(100%,330px)}.bar{border-bottom:1px solid var(--line);padding-bottom:14px}.tab{border:0;font-size:16px;font-weight:600;padding:8px 12px}.tab[aria-selected=true]{color:var(--blue);background:#edf4ff}.tools{gap:7px}
+@media(max-width:960px){nav{position:static;width:100%;display:flex;gap:4px;padding:8px;overflow:auto;border-bottom:1px solid var(--line)}nav a{white-space:nowrap;margin:0;padding:10px;gap:6px;font-size:14px}.brand{display:none}main{margin:0;padding:16px}.panel{padding:14px}}
+@media(max-width:600px){nav a{flex:1;justify-content:center;font-size:13px;padding:9px 4px}nav a svg{display:none}main{padding:12px}h1{font-size:20px}header{margin:4px 0}.panel{padding:11px}.item,.group{padding:10px;gap:10px}.info{flex:1 1 130px}.actions{gap:6px}.modes button,button,select{padding:7px 9px;font-size:13px}.stats{gap:7px 14px;margin-top:11px}.photo{width:54px;height:70px}.tab{font-size:15px}.group .item{padding:8px}.group .item .info{flex-basis:110px}}
+</style></head>
+<body><nav aria-label="主导航"><div class="brand"><img src="/api/tray-icon" alt="">智能监控</div>
+<a href="/" data-icon="screen">实时画面</a><a class="current" aria-current="page" href="/analysis" data-icon="people">智能分析</a><a href="/recordings" data-icon="film">录像回放</a><a href="/devices" data-icon="device">设备</a></nav>
+<main><header class="line"><h1>智能分析</h1><div class="tools"><button id="access" hidden>远程访问码</button><button id="refresh">刷新</button></div></header>
+<p id="error" role="alert"></p><p id="note" role="status"></p>
+<form class="panel" id="gate" hidden><h2>连接采集电脑</h2><p style="margin:12px 0">在采集电脑打开 https://127.0.0.1:8000/analysis，点击「远程访问码」。</p><div class="tools"><input type="password" id="code" placeholder="输入访问码" autocomplete="off" required><button class="primary">连接</button></div></form>
+<div id="content" hidden>
+<section class="panel"><div class="line"><h2>本机人物检测</h2><div class="modes" id="modes"></div></div>
+<div id="stats" class="stats"></div>
+<p class="sub">抓拍和特征保存在采集电脑，保留 7 天或最近 10,000 条。「外观＋人脸」会自动学习清晰人脸，识别结果可能有误。</p></section>
+<section class="panel"><div class="line bar"><div class="tools"><button class="tab" id="events">出现记录</button><button class="tab" id="directory">人物管理</button></div><div class="tools" id="filters"></div></div>
+<div id="pager" class="line page"></div><div id="list"></div></section></div><p id="loading" class="empty">正在读取本机分析记录…</p></main>
+<dialog id="modal"></dialog>
+<script>
+'use strict';
+const $=s=>document.getElementById(s), modal=$('modal');
+const modes=['关闭','仅检测','检测并抓拍','外观重识别','外观＋人脸'];
+const paths={screen:'M3 4h18v13H3zM12 17v4M8 21h8',people:'M15 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M12 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0M16 4a3.5 3.5 0 0 1 0 7M18 15a4 4 0 0 1 4 4v2',film:'M3 4h18v16H3zM7 4v16M17 4v16M3 9h4M17 9h4M3 15h4M17 15h4',device:'M3 7h5m4 0h9M3 17h10m4 0h4M12 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0'};
+function icon(name){const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),p=document.createElementNS(ns,'path');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('fill','none');svg.setAttribute('stroke','currentColor');svg.setAttribute('stroke-width','1.8');svg.setAttribute('stroke-linejoin','round');p.setAttribute('d',paths[name]);svg.append(p);return svg}
+document.querySelectorAll('[data-icon]').forEach(a=>a.prepend(icon(a.dataset.icon)));
+function el(tag,cls='',text=''){const v=document.createElement(tag);v.className=cls;v.textContent=text;return v}
+function btn(text,fn,cls=''){const b=el('button',cls,text);b.type='button';b.onclick=fn;return b}
+function row(...children){const r=el('div','tools');r.append(...children);return r}
+const q={action:'list',day:0,page:0,detail:0,expanded:null,profile:null,directory:false};
+let photos=new Map();
+let code='',seq=0,pending=false,busy=false,lastRender='',timer;
+function warn(s){$('error').textContent=s}
+function notify(s){$('note').textContent=s;clearTimeout(timer);timer=setTimeout(()=>$('note').textContent='',4000)}
+async function api(body){
+ const res=await fetch('/api/analysis',{method:'POST',headers:{'Content-Type':'application/json','X-Monitor-UI':'analysis','X-Monitor-Code':code},body:JSON.stringify(body),cache:'no-store',signal:AbortSignal.timeout(12000)});
+ if(res.status===403){photos.clear();lastRender='';$('list').replaceChildren();$('gate').hidden=false;$('content').hidden=true;$('access').hidden=true;throw Error('请使用采集电脑当前的访问码')}
+ const v=await res.json();if(!res.ok)throw Error(v.error||'请求失败');return v
+}
+function ask(title,text,confirm,fn,input,destructive=false){
+ const buttons=el('div','actions');modal.className='';modal.replaceChildren(el('h2','',title),el('p','',text));
+ if(input)modal.append(input);
+ buttons.append(btn(fn?'取消':'关闭',()=>modal.close()));
+ if(fn){const yes=btn(confirm,()=>{if(input&&!input.reportValidity())return;modal.close();fn(input?.value)},destructive?'danger':'primary');buttons.append(yes);if(input)input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)yes.click()}}
+ modal.append(buttons);modal.showModal();if(input)input.focus()
+}
+modal.onclose=()=>{if(!modal.open)modal.replaceChildren()};
+function go(changes){Object.assign(q,{page:0,expanded:null,detail:0},changes);load()}
+async function change(body,msg,after){
+ if(busy)return;busy=true;++seq;pending=false;document.querySelectorAll('#content button').forEach(b=>b.disabled=true);
+ try{const result=await api(body);if(after)after(result);notify(msg)}catch(e){warn(e.message);alert(e.message)}
+ finally{busy=false;lastRender='';document.querySelectorAll('#content button').forEach(b=>b.disabled=false);load()}
+}
+function pages(n,index,fn){
+ const r=row();if(n>12){const prev=btn('上一页',()=>fn(index-1)),next=btn('下一页',()=>fn(index+1));prev.disabled=index===0;next.disabled=(index+1)*12>=n;r.append(prev,el('small','',(index+1)+' / '+Math.ceil(n/12)),next)}return r
+}
+function pic(e){
+ if(!e.photo)return el('span','photo','无抓拍');
+ const img=el('img','photo');img.src=e.photo;img.alt='抓拍 '+(e.start||e.last);img.tabIndex=0;img.onclick=()=>{ask(img.alt,'');modal.insertBefore(img.cloneNode(),modal.lastChild);modal.querySelector('img').className=''};img.onkeydown=k=>{if(k.key==='Enter')img.click()};return img
+}
+function play(e){
+ ask('录像回放',e.start+'  –  '+e.end);modal.className='video';
+ const video=el('video');video.controls=true;video.autoplay=true;video.playsInline=true;
+ video.onloadedmetadata=()=>{video.currentTime=e.offset};video.onerror=()=>video.isConnected&&modal.querySelector('p')?.append(' · 无法播放该录像');
+ video.src='/api/recordings/playback?path='+encodeURIComponent(e.clip);modal.insertBefore(video,modal.lastChild);
+}
+function person(id,name){return id?(name?name+' · ':'')+'P'+id:'未分组'}
+function duration(ms){const s=Math.floor(ms/1000);return s<60?(ms/1000).toFixed(1)+' 秒':Math.floor(s/60)+' 分 '+s%60+' 秒'}
+function across(id){go({directory:false,profile:id})}
+function eventCard(e){
+ const card=el('article','item'),info=el('div','info'),actions=el('div','actions');
+ const title=person(e.profile,e.name)+' · #'+e.id;
+ info.append(el('b','',title),el('p','',e.start+' – '+e.end+' · '+duration(e.duration)));
+ let match=e.manual?'手动分组':e.face!==null?(e.face>0?'人脸匹配 '+e.face.toFixed(2):'已学习人脸'):e.similarity>0?'外观匹配 '+e.similarity.toFixed(2):e.profile?'首次记录':'';
+ info.append(el('small','','检测 '+Math.round(e.score*100)+'%'+(match?' · '+match:'')));
+ if(e.active)info.append(' ',el('span','pill','画面中'));
+ if(e.profile&&!q.profile)actions.append(btn('同组 '+e.visits+' 条',()=>across(e.profile)));
+ actions.append(e.clip?btn('回放',()=>play(e),'link'):el('small','',e.recorded?'未封存或已移除':'未录像'));
+ if(!e.profile||e.visits>1)actions.append(btn(e.profile?'拆分':'建档',()=>ask('设为独立人物','将 '+e.start+' 的事件 #'+e.id+' 分配到新编号，保留抓拍、特征和录像关联。','确认',()=>change({action:'split',event:e.id,source:e.profile},'已创建独立人物',v=>{if(q.profile){q.profile=v.id;q.page=0}}))));
+ actions.append(btn('删除',()=>ask('删除事件 #'+e.id,e.start+' 的抓拍和识别特征将永久删除，原始录像不受影响。','确认删除',()=>change({action:'delete',event:e.id},'事件已删除'),null,true),'danger'));
+ card.append(pic(e),info,actions);return card
+}
+function groupCard(e){
+ const g=e.group,open=g.detail!==null,box=el('section','group'),info=el('div','info');
+ info.append(el('b','',person(e.profile,e.name)+' · '+g.count+' 条'),el('p','','首次 '+g.first+'  ·  最近 '+g.last),el('small','','累计 '+duration(g.duration)));
+ if(e.active)info.append(' ',el('span','pill','画面中'));
+ const toggle=btn(open?'收起':'展开 '+g.count+' 条',()=>go({page:q.page,expanded:open?null:e.profile}),'link');
+ toggle.setAttribute('aria-expanded',open);
+ const head=row(pic(e),info,toggle);box.append(head);
+ if(open)box.append(pages(g.count,g.detail,n=>go({page:q.page,expanded:e.profile,detail:n})));
+ return box
+}
+let mergeSource=null;
+function profileCard(e){
+ const card=el('article','item'),info=el('div','info'),actions=el('div','actions');
+ info.append(el('b','',person(e.id,e.name)),el('p','',e.visits+' 条记录'),el('small','','最近出现 '+e.last));
+ if(mergeSource){
+  if(mergeSource.id!==e.id)actions.append(btn('合并到此人',()=>ask('确认合并人物','将 '+person(mergeSource.id,mergeSource.name)+' 的所有事件归入 '+person(e.id,e.name)+'。保留目标编号，优先保留目标姓名。','确认合并',()=>change({action:'merge',source:mergeSource.id,target:e.id},'人物已合并',()=>{mergeSource=null;q.page=0})),'primary'))
+ }else{
+  actions.append(btn('备注姓名',()=>{const input=el('input');input.value=e.name;input.maxLength=32;input.placeholder='留空可清除姓名';ask('备注姓名 · P'+e.id,'最多 32 个字符，修改后会同步到客户端。','保存',name=>change({action:'name',id:e.id,name},'姓名已更新'),input)}),
+  btn('合并',()=>{mergeSource=e;lastRender='';load()}),btn('查看事件',()=>across(e.id),'link'))
+ }
+ card.append(pic(e),info,actions);return card
+}
+function render(v){
+ $('content').hidden=false;$('access').hidden=!v.local;$('gate').hidden=true;
+ const s=v.status;
+ $('stats').replaceChildren(el('span','pill'+(!v.mode||s.failed||!s.engine?' off':''),!v.mode?'已关闭':s.failed?'检测暂不可用':!s.engine?'等待摄像头或模型启动':'检测中'));
+ if(v.mode&&s.engine)$('stats').append(el('b','','画面中 '+s.people+' 人'),s.engine,s.fps.toFixed(1)+' FPS',s.ms.toFixed(1)+' ms',...[['姿态',s.pose],['重识别',s.reid],['人脸',s.face]].filter(x=>x[1]).map(x=>el('span','',x.join(' '))));
+ const key=JSON.stringify([q,v.date,v.mode,v.page,v.count,v.rows,mergeSource?.id]);
+ if(lastRender===key)return;lastRender=key;
+ $('modes').replaceChildren(...modes.map((name,value)=>{
+  const b=btn(name,()=>{if(value!==v.mode)ask('切换检测模式','采集电脑将切换为「'+name+'」。'+(value===4?'将抓拍并自动学习清晰人脸。':value>=2?'将保存人物抓拍。':'')+'已有记录保留。','确认切换',()=>change({action:'mode',value},'模式已更新'))},v.mode===value?'active':'');
+  b.setAttribute('aria-pressed',v.mode===value);return b
+ }));
+ $('events').setAttribute('aria-selected',!q.directory);$('directory').setAttribute('aria-selected',q.directory);
+ const f=$('filters');f.replaceChildren();
+ if(q.profile)f.append(el('b','','人物 P'+q.profile+' · 全部日期'),btn('返回日期',()=>go({profile:null})));
+ else if(!q.directory){
+  const prev=btn('前一天',()=>go({day:q.day+1})),next=btn('后一天',()=>go({day:q.day-1}));prev.disabled=q.day>=7;next.disabled=!q.day;
+  f.append(prev,el('b','',v.date),next);if(q.day)f.append(btn('今天',()=>go({day:0})))
+ }else if(mergeSource)f.append('将 P'+mergeSource.id+' 合并到下方人物',btn('取消合并',()=>{mergeSource=null;lastRender='';load()}));
+ $('pager').replaceChildren(el('span','sub',v.count+(q.directory?' 位人物':q.profile?' 条记录':' 组记录')),pages(v.count,q.page,n=>go({page:n})));
+ const list=$('list');list.replaceChildren();
+ let target=list,remaining=0;
+ for(const e of v.rows){
+  if(q.directory){list.append(profileCard(e));continue}
+  if(e.group){target=groupCard(e);list.append(target);if(e.group.detail===null){target=list;continue}
+   remaining=Math.min(12,e.group.count-e.group.detail*12)}
+  target.append(eventCard(e));if(remaining&&!--remaining)target=list
+ }
+ if(!v.rows.length){const empty=el('div','empty',q.directory?'暂无已分组人物':q.profile?'该人物暂无记录':'当天暂无人物出现记录');empty.prepend(icon('people'));list.append(empty)}
+}
+async function load(){
+ if(busy)return;const n=++seq;pending=true;
+ try{
+  const v=await api({...q,known:[...photos.keys()]});if(n!==seq)return;
+  const next=new Map();
+  if(!q.directory)for(const e of v.rows){
+   if(e.photo===null)e.photo=photos.get(e.id)||'';
+   if(e.photo)next.set(e.id,e.photo)
+  }
+  photos=next;
+  warn('');if(v.page>0&&!v.rows.length){q.page=Math.max(0,Math.ceil(v.count/12)-1);return load()}
+  q.page=v.page;render(v)
+ }catch(e){if(n===seq)warn(e.message)}
+ finally{if(n===seq){pending=false;$('loading').hidden=true}}
+}
+$('events').onclick=()=>{mergeSource=null;go({directory:false,profile:null})};
+$('directory').onclick=()=>{mergeSource=null;go({directory:true,profile:null})};
+$('refresh').onclick=()=>{lastRender='';load()};
+$('access').onclick=async()=>{try{const v=await api({action:'access'});const input=el('input');input.value=v.code;input.readOnly=true;ask('远程访问码','此码允许查看抓拍、管理人物和切换 AI 模式。只分享给可信设备，客户端重启后失效。','',null,input);input.select()}catch(e){warn(e.message)}};
+$('gate').onsubmit=e=>{e.preventDefault();code=$('code').value.trim();$('code').value='';load()};
+setInterval(()=>{if(!document.hidden&&!modal.open&&!pending&&!busy&&$('gate').hidden)load()},3000);
+load();
+</script></body></html>

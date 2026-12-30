@@ -23,7 +23,14 @@ function New-FixtureRelease {
     }
 }
 
+$next = New-FixtureRelease
+$next.tag_name = 'v1.0.1'
+foreach ($asset in $next.assets) {
+    $asset.browser_download_url = $asset.browser_download_url.Replace('v4.8.0', $next.tag_name)
+}
+Assert ((Get-UpdateCandidate $next '1.0.0').Version -eq '1.0.1') 'GPUI accepts the next patch'
 $release = New-FixtureRelease
+Assert ($null -eq (Get-UpdateCandidate $release '1.0.0')) 'GPUI reset skips legacy 4.x releases'
 Assert ((Get-UpdateCandidate $release '4.7.1').Version -eq '4.8.0') 'new stable release'
 Assert ($null -eq (Get-UpdateCandidate $release '4.8.0')) 'equal version'
 Assert ($null -eq (Get-UpdateCandidate $release '4.10.0')) 'numeric version order; no downgrade'

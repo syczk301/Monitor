@@ -317,19 +317,16 @@ impl Repository {
         Ok(deleted)
     }
 
-    pub fn summary(&self) -> Result<(i64, f64)> {
-        let conn = self.connect()?;
-        let persons = conn.query_row(
-            "SELECT COUNT(DISTINCT person_id) FROM visit_records",
-            [],
-            |row| row.get(0),
-        )?;
-        let average = conn
-            .query_row("SELECT AVG(stay_seconds) FROM visit_records", [], |row| {
-                row.get::<_, Option<f64>>(0)
-            })?
-            .unwrap_or_default();
-        Ok((persons, average))
+    /// Calendar days including today, in the same local time used by visit records.
+    pub fn summary_for_days(&self, days: u32) -> Result<(i64, f64)> {
+        let offset = format!("-{} days", days.saturating_sub(1));
+        Ok(self.connect()?.query_row(
+            "SELECT COUNT(DISTINCT person_id), COALESCE(AVG(stay_seconds), 0.0)
+             FROM visit_records
+             WHERE date(appeared_at) BETWEEN date('now','localtime',?1) AND date('now','localtime')",
+            [offset],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
     }
 }
 
@@ -526,6 +523,24 @@ mod tests {
         let loaded = load_or_create_settings(&paths).unwrap();
         assert_eq!(loaded.bitrate, 4_000_000);
         assert!(!paths.settings.with_extension("tmp").exists());
+    }
+
+    #[test]
+    fn report_respects_local_calendar_window() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = Repository::open(temp.path().join("visits.db")).unwrap();
+        repo.connect()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO visit_records(person_id, appeared_at, stay_seconds) VALUES
+             ('a', date('now','localtime'), 20),
+             ('a', date('now','localtime','-2 days'), 40),
+             ('b', date('now','localtime','-6 days'), 60),
+             ('c', date('now','localtime','-7 days'), 100);",
+            )
+            .unwrap();
+        assert_eq!(repo.summary_for_days(1).unwrap(), (1, 20.0));
+        assert_eq!(repo.summary_for_days(7).unwrap(), (2, 40.0));
     }
 
     #[test]

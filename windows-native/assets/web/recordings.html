@@ -88,6 +88,10 @@
       align-content: start;
     }
 
+    #device-filter {
+      width:100%; padding:9px 12px; border:1px solid #d7dae1; border-radius:7px;
+      background:#fff; color:#252932; font:inherit; margin-bottom:12px;
+    }
     .toolbar {
       display: flex;
       align-items: center;
@@ -295,7 +299,7 @@
     <nav class="side-nav" aria-label="主导航">
       <div class="brand">智能监控</div>
       <a class="side-link" href="/">实时画面</a>
-      <a class="side-link" href="/history">历史记录</a>
+      <a class="side-link" href="/analysis">智能分析</a>
       <a class="side-link active" href="/recordings">录像回放</a>
       <a class="side-link side-bottom" href="/#camera-settings">设备</a>
     </nav>
@@ -304,7 +308,6 @@
     <h1>录像查看</h1>
     <div class="nav-row">
       <a href="/" class="nav-btn">返回监控</a>
-      <a href="/history" class="nav-btn">历史记录</a>
     </div>
   </div>
 
@@ -314,6 +317,7 @@
         <h2>录像列表</h2>
         <button class="primary" type="button" onclick="loadRecordings()">刷新</button>
       </div>
+      <select id="device-filter" aria-label="选择录像设备"><option value="">全部设备</option></select>
       <div id="schedule-banner" class="schedule-banner">
         <span class="dot"></span>
         <span id="schedule-banner-text"></span>
@@ -339,7 +343,34 @@
 
   <script>
     let selectedPath = "";
-    const recordingIndex = new Map();
+    const deviceFilter = document.getElementById("device-filter");
+    let allGroups = [];
+    deviceFilter.addEventListener("change", renderRecordings);
+
+    function setRecordings(groups) {
+      const previous = deviceFilter.value;
+      const devices = new Map();
+      allGroups = [];
+      for (const group of Array.isArray(groups) ? groups : []) {
+        if (!Array.isArray(group?.items)) continue;
+        const items = group.items.filter(item => typeof item?.relative_path === "string");
+        for (const item of items) {
+          devices.set(item.device_id || "local", item.device_name || "本机");
+        }
+        allGroups.push({day:group.day, items});
+      }
+      deviceFilter.replaceChildren(new Option("全部设备", ""),
+        ...Array.from(devices, ([id, name]) => new Option(name, id)));
+      if (devices.has(previous)) deviceFilter.value = previous;
+      renderRecordings();
+    }
+
+    function row(tag, className, value) {
+      const element = document.createElement(tag);
+      element.className = className;
+      element.textContent = value;
+      return element;
+    }
 
     function formatTime(iso) {
       if (!iso) return "-";
@@ -393,12 +424,13 @@
       };
       playerMeta.style.display = "grid";
       playerActions.style.display = "flex";
-      playerMeta.innerHTML = `
-        <div>文件: ${item.filename}</div>
-        <div>开始时间: ${formatTime(item.started_at)}</div>
-        <div>大小: ${formatSize(item.size_bytes)}</div>
-        <div>路径: ${item.relative_path}</div>
-      `;
+      playerMeta.replaceChildren(
+        row("div", "", "设备: " + (item.device_name || "本机")),
+        row("div", "", "文件: " + item.filename),
+        row("div", "", "开始时间: " + formatTime(item.started_at)),
+        row("div", "", "大小: " + formatSize(item.size_bytes)),
+        row("div", "", "路径: " + item.relative_path)
+      );
       openLink.href = url;
       downloadLink.href = originalUrl;
       document.querySelectorAll(".record-item").forEach((el) => {
@@ -406,59 +438,50 @@
       });
     }
 
-    function renderRecordings(groups) {
+    function renderRecordings() {
       const root = document.getElementById("recordings-view");
-      recordingIndex.clear();
-      if (!Array.isArray(groups) || groups.length === 0) {
-        root.className = "empty";
+      root.replaceChildren();
+      const device = deviceFilter.value;
+      let first, current;
+      for (const group of allGroups) {
+        const list = row("div", "record-list", "");
+        for (const item of group.items) {
+          if (device && device !== (item.device_id || "local")) continue;
+          first ??= item;
+          if (item.relative_path === selectedPath) current = item;
+          const button = row("button", "record-item", "");
+          button.type = "button";
+          button.dataset.path = item.relative_path;
+          const details = row("div", "record-line", "");
+          details.append(row("span", "record-meta", formatTime(item.started_at)),
+                         row("span", "record-meta", formatSize(item.size_bytes)));
+          button.append(row("div", "record-meta", item.device_name || "本机"),
+                        row("div", "record-name", item.filename), details);
+          button.onclick = () => renderSelection(item);
+          list.append(button);
+        }
+        if (!list.childElementCount) continue;
+        const section = row("section", "record-day", "");
+        section.append(row("h3", "record-day-title", group.day), list);
+        root.append(section);
+      }
+      root.className = first ? "" : "empty";
+      if (current) {
+        for (const el of root.querySelectorAll(".record-item")) {
+          el.classList.toggle("active", el.dataset.path === selectedPath);
+        }
+      } else if (first) {
+        renderSelection(first);
+      } else {
+        selectedPath = "";
         root.textContent = "还没有可播放的录像文件。";
-        return;
+        const player = document.getElementById("player");
+        player.removeAttribute("src");
+        player.load();
+        document.getElementById("player-meta").style.display = "none";
+        document.getElementById("player-actions").style.display = "none";
+        document.getElementById("player-empty").textContent = "";
       }
-
-      groups = groups
-        .filter((group) => group && Array.isArray(group.items))
-        .map((group) => ({ ...group, items: group.items.filter(Boolean) }));
-      if (groups.length === 0) {
-        root.className = "empty";
-        root.textContent = "录像列表数据格式异常，请刷新后重试。";
-        return;
-      }
-
-      root.className = "";
-      root.innerHTML = groups.map((group) => `
-        <section class="record-day">
-          <h3 class="record-day-title">${group.day}</h3>
-          <div class="record-list">
-            ${group.items.map((item) => `
-              <button
-                type="button"
-                class="record-item"
-                data-path="${item.relative_path}">
-                <div class="record-name">${item.filename}</div>
-                <div class="record-line">
-                  <span class="record-meta">${formatTime(item.started_at)}</span>
-                  <span class="record-meta">${formatSize(item.size_bytes)}</span>
-                </div>
-              </button>
-            `).join("")}
-          </div>
-        </section>
-      `).join("");
-
-      groups.forEach((group) => {
-        group.items.forEach((item) => {
-          recordingIndex.set(item.relative_path, item);
-        });
-      });
-      document.querySelectorAll(".record-item").forEach((el) => {
-        el.addEventListener("click", () => {
-          const item = recordingIndex.get(el.dataset.path || "");
-          if (item) renderSelection(item);
-        });
-      });
-
-      const first = groups[0]?.items?.[0];
-      if (first) renderSelection(first);
     }
 
     const DAY_NAMES = { 1: "周一", 2: "周二", 3: "周三", 4: "周四", 5: "周五", 6: "周六", 7: "周日" };
@@ -501,7 +524,7 @@
         const res = await fetch("/api/recordings");
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-        renderRecordings(data);
+        setRecordings(data);
       } catch (err) {
         root.className = "empty";
         root.textContent = `加载失败: ${err.message || "未知错误"}`;

@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+mod analysis;
+pub mod h264;
 
 use anyhow::{Context, Result};
 use async_stream::stream;
@@ -6,7 +8,7 @@ use axum::{
     Json, Router,
     body::{Body, Bytes},
     extract::{Path as AxumPath, Query, State},
-    http::{HeaderValue, Request, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Request, StatusCode, header},
     response::{Html, IntoResponse, Response},
     routing::{delete, get, patch, post},
 };
@@ -32,7 +34,7 @@ use std::{
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::TcpStream,
-    sync::watch,
+    sync::{broadcast, watch},
     time::timeout,
 };
 use tokio_rustls::TlsConnector;
@@ -47,12 +49,18 @@ use tower_http::{
 };
 
 const INDEX_HTML: &str = include_str!("../../../assets/web/index.html");
+const DEVICES_HTML: &str = include_str!("../../../assets/web/devices.html");
 const HISTORY_HTML: &str = include_str!("../../../assets/web/history.html");
 const RECORDINGS_HTML: &str = include_str!("../../../assets/web/recordings.html");
 const TRAY_ICON: &[u8] = include_bytes!("../../../assets/tray_icon.png");
 
+pub enum LocalFrame {Raw(monitor_media::NativeFrame),Jpeg(Vec<u8>)}
 #[derive(Clone)]
 pub struct PreviewHub {
+    direct:Arc<RwLock<Option<tokio::sync::mpsc::Sender<Vec<u8>>>>>,
+    native: Arc<RwLock<Option<tokio::sync::mpsc::Sender<LocalFrame>>>>,
+    compact: watch::Sender<Arc<Vec<u8>>>,
+    next_compact: Arc<std::sync::Mutex<std::time::Instant>>,
     sender: watch::Sender<Arc<Vec<u8>>>,
 }
 
@@ -144,7 +152,7 @@ fn start_remote_relay(mut socket: RemoteStream, mut pending: Vec<u8>) -> Arc<Rem
     })
 }
 
-fn take_mjpeg_frame(pending: &mut Vec<u8>) -> Result<Option<Vec<u8>>> {
+pub fn take_mjpeg_frame(pending: &mut Vec<u8>) -> Result<Option<Vec<u8>>> {
     let Some(end) = pending.windows(4).position(|w| w == b"\r\n\r\n") else {
         anyhow::ensure!(pending.len() <= 8192, "remote JPEG header is too large");
         return Ok(None);
@@ -174,18 +182,18 @@ fn take_mjpeg_frame(pending: &mut Vec<u8>) -> Result<Option<Vec<u8>>> {
 
 #[derive(Clone)]
 pub struct AudioHub {
-    sender: watch::Sender<Arc<Vec<u8>>>,
+    sender: broadcast::Sender<Arc<Vec<u8>>>,
 }
 
 impl AudioHub {
     pub fn new() -> Self {
-        let (sender, _) = watch::channel(Arc::new(Vec::new()));
+        let (sender, _) = broadcast::channel(24);
         Self { sender }
     }
     pub fn publish(&self, pcm: Vec<u8>) {
-        self.sender.send_replace(Arc::new(pcm));
+        let _ = self.sender.send(Arc::new(pcm));
     }
-    fn subscribe(&self) -> watch::Receiver<Arc<Vec<u8>>> {
+    fn subscribe(&self) -> broadcast::Receiver<Arc<Vec<u8>>> {
         self.sender.subscribe()
     }
 }
@@ -199,7 +207,62 @@ impl Default for AudioHub {
 impl PreviewHub {
     pub fn new() -> Self {
         let (sender, _) = watch::channel(Arc::new(Vec::new()));
-        Self { sender }
+        Self {
+            sender,
+            compact: watch::channel(Arc::new(Vec::new())).0,
+            native: Default::default(),
+            direct: Default::default(),
+            next_compact: Arc::new(std::sync::Mutex::new(std::time::Instant::now())),
+        }
+    }
+
+    // Only one GPUI video surface is visible. Bound memory even if the UI stalls.
+    pub fn subscribe_native(&self, runtime:Arc<RwLock<RuntimeStatus>>) -> (PreviewGuard,tokio::sync::mpsc::Receiver<LocalFrame>) {
+        let (tx,rx)=tokio::sync::mpsc::channel(1);
+        *self.native.write().unwrap()=Some(tx);
+        let mut guard=PreviewGuard::new(runtime.clone());
+        runtime.write().unwrap().native_clients+=1;
+        guard.1=true;
+        (guard,rx)
+    }
+
+    pub fn publish_native(&self,frame:monitor_media::NativeFrame){
+        if let Some(tx)=self.native.read().unwrap().as_ref(){let _=tx.try_send(LocalFrame::Raw(frame));}
+    }
+
+    // Encode at most once per profile, regardless of the number of subscribers.
+    pub fn publish_frame(&self, frame: monitor_media::PreviewFrame<'_>) -> Result<usize> {
+        let mut size = 0;
+        use monitor_media::PreviewFrame::*;
+        if let Mjpeg(data,_)=&frame && let Some(tx)=self.direct.read().unwrap().as_ref() && let Ok(slot)=tx.try_reserve(){
+            slot.send(data.to_vec());
+        }
+        if matches!(frame,Bitmap(_,true)|Mjpeg(_,true)) && let Some(tx)=self.native.read().unwrap().as_ref()
+            && let Ok(slot)=tx.try_reserve() {
+            match frame {
+                Mjpeg(data,_)=>{size=data.len();slot.send(LocalFrame::Jpeg(data.to_vec()));}
+                Bitmap(_,_)=>{let raw=frame.native()?;size=raw.pixels.len();slot.send(LocalFrame::Raw(raw));}
+            }
+        }
+        if self.sender.receiver_count() > 0 {
+            let jpeg = frame.jpeg(false)?;
+            size = jpeg.len();
+            self.publish(jpeg);
+        }
+        if self.compact.receiver_count() > 0 {
+            let mut next = self.next_compact.lock().expect("preview clock");
+            let now = std::time::Instant::now();
+            if now >= *next {
+                let jpeg = frame.jpeg(true)?;
+                // Pace from actual JPEG sizes to bound the TCP backlog on slow links.
+                let interval = compact_interval(jpeg.len());
+                // Carry sub-frame timing error without catching up after an idle period.
+                *next = now + interval - (now - *next).min(interval / 2);
+                size = size.max(jpeg.len());
+                self.compact.send_replace(Arc::new(jpeg));
+            }
+        }
+        Ok(size)
     }
 
     pub fn publish(&self, jpeg: Vec<u8>) {
@@ -256,18 +319,21 @@ pub async fn serve(state: WebState, shutdown: watch::Receiver<bool>) -> Result<(
     tracing::info!(%address, "Rust native HTTPS server started");
     axum_server::bind_rustls(address, tls_config)
         .handle(handle)
-        .serve(app.into_make_service())
+        .serve(app.into_make_service_with_connect_info::<SocketAddr>())
         .await?;
     Ok(())
 }
 
 pub fn router(state: WebState) -> Router {
     Router::new()
+        .merge(analysis::routes(state.settings.clone(), state.paths.data.clone()))
         .route("/", get(|| async { Html(INDEX_HTML) }))
+        .route("/devices", get(|| async { Html(DEVICES_HTML) }))
         .route("/history", get(|| async { Html(HISTORY_HTML) }))
         .route("/recordings", get(|| async { Html(RECORDINGS_HTML) }))
         .route("/api/tray-icon", get(tray_icon))
         .route("/stream", get(mjpeg_stream))
+        .route(h264::PATH, get(h264::stream))
         .route("/api/audio/pcm", get(audio_pcm))
         .route("/api/audio/info", get(audio_info))
         .route("/api/health", get(health))
@@ -326,14 +392,28 @@ pub struct ConnectionMetadata {
 }
 
 pub async fn connection_metadata(bind: String) -> ConnectionMetadata {
-    let endpoints = tokio::time::timeout(Duration::from_secs(2), tokio::task::spawn_blocking(move ||
-        monitor_media::connection_endpoints(&bind))).await.ok().and_then(|result| result.ok()).unwrap_or_default();
-    ConnectionMetadata { computer_name: computer_name(), connection_endpoints: endpoints }
+    let endpoints = tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::task::spawn_blocking(move || monitor_media::connection_endpoints(&bind)),
+    )
+    .await
+    .ok()
+    .and_then(|result| result.ok())
+    .unwrap_or_default();
+    ConnectionMetadata {
+        computer_name: computer_name(),
+        connection_endpoints: endpoints,
+    }
 }
 
 async fn health(State(state): State<WebState>) -> Json<Value> {
     let runtime = state.runtime.read().expect("runtime poisoned").clone();
-    let bind = state.settings.read().expect("settings poisoned").bind_address.clone();
+    let bind = state
+        .settings
+        .read()
+        .expect("settings poisoned")
+        .bind_address
+        .clone();
     let connection = connection_metadata(bind).await;
     Json(json!({
         "status": if runtime.last_error.is_empty() && runtime.recording_validation_error.is_empty() { "ok" } else { "degraded" },
@@ -353,10 +433,14 @@ async fn health(State(state): State<WebState>) -> Json<Value> {
         "camera_name": runtime.camera_name,
         "encoder": runtime.encoder,
         "ai_enabled": false,
+        "h264":h264::status(),
         "preview_clients": runtime.preview_clients,
         "preview_status": runtime.preview_status,
         "preview_error": runtime.preview_error,
         "preview_fps": runtime.preview_fps,
+        "source_width":runtime.source_width,"source_height":runtime.source_height,"source_fps":runtime.source_fps,
+        "preview_width":runtime.preview_width,"preview_height":runtime.preview_height,
+        "displayed_fps":runtime.displayed_fps,
         "preview_frame_ms": runtime.preview_frame_ms,
         "preview_encode_ms": runtime.preview_encode_ms,
         "preview_frame_bytes": runtime.preview_frame_bytes,
@@ -410,13 +494,13 @@ async fn cameras(State(state): State<WebState>) -> Response {
         .collect();
     let mut discovered_names = Vec::new();
     for (node_index, node) in settings.remote_nodes.iter().enumerate() {
-        let remote_computer_name = fetch_remote_computer_name(node)
-            .await
-            .unwrap_or_else(|| node.name.clone());
+        let (computer, cameras) =
+            tokio::join!(fetch_remote_computer_name(node), fetch_remote_cameras(node));
+        let remote_computer_name = computer.unwrap_or_else(|| node.name.clone());
         if remote_computer_name != node.name {
             discovered_names.push((node.address.clone(), remote_computer_name.clone()));
         }
-        match fetch_remote_cameras(node).await {
+        match cameras {
             Ok(remote_devices) if !remote_devices.is_empty() => {
                 let remote_devices = prefer_physical_cameras(remote_devices);
                 devices.extend(remote_devices.into_iter().map(|device| CameraOption {
@@ -701,7 +785,7 @@ async fn remote_audio(
     let Some(node) = node else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let (mut socket, initial, status, _) =
+    let (mut socket, initial, status, content_type) =
         match open_remote_response(&node, "GET", "/api/audio/pcm", None).await {
             Ok(response) => response,
             Err(error) => return (StatusCode::BAD_GATEWAY, error.to_string()).into_response(),
@@ -713,15 +797,16 @@ async fn remote_audio(
         )
             .into_response();
     }
+    let compressed = content_type == MULAW;
     let body = Body::from_stream(stream! {
         if !initial.is_empty() {
-            yield Ok::<Bytes, std::io::Error>(Bytes::from(initial));
+            yield Ok::<Bytes, std::io::Error>(audio_bytes(&initial,compressed));
         }
         let mut buffer = vec![0u8; 32 * 1024];
         loop {
             match socket.read(&mut buffer).await {
                 Ok(0) => break,
-                Ok(read) => yield Ok::<Bytes, std::io::Error>(Bytes::copy_from_slice(&buffer[..read])),
+                Ok(read) => yield Ok::<Bytes, std::io::Error>(audio_bytes(&buffer[..read],compressed)),
                 Err(_) => break,
             }
         }
@@ -861,10 +946,19 @@ async fn open_remote_response(
     body: Option<&[u8]>,
 ) -> Result<(RemoteStream, Vec<u8>, u16, String)> {
     let endpoint = parse_remote_endpoint(&node.address)?;
+    let start = std::time::Instant::now();
     let mut socket = connect_remote(&endpoint).await?;
+    // Older peers ignore the extension and continue to serve MJPEG / PCM.
+    let profile = if matches!(path, "/stream" | "/api/audio/pcm")
+        && start.elapsed() >= Duration::from_millis(80)
+    {
+        "X-Monitor-Profile: compact-v1\r\n"
+    } else {
+        ""
+    };
     let body = body.unwrap_or_default();
     let request = format!(
-        "{method} {path} HTTP/1.0\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "{method} {path} HTTP/1.0\r\n{profile}Host: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         endpoint.authority,
         body.len()
     );
@@ -878,7 +972,11 @@ async fn open_remote_response(
             anyhow::bail!("remote response headers are too large");
         }
         let mut chunk = [0u8; 4096];
-        let read = timeout(Duration::from_secs(5), socket.read(&mut chunk)).await??;
+        let read = timeout(
+            Duration::from_secs(if path == h264::PATH { 18 } else { 5 }),
+            socket.read(&mut chunk),
+        )
+        .await??;
         if read == 0 {
             anyhow::bail!("remote response ended before headers");
         }
@@ -903,7 +1001,11 @@ async fn open_remote_response(
         .map(|(_, value)| value.trim().to_owned())
         .unwrap_or_else(|| "application/octet-stream".into());
     let mut body_bytes = received.split_off(header_end);
-    if path != "/stream" && path != "/api/audio/pcm" && !path.starts_with("/api/recordings/file?") {
+    if path != h264::PATH
+        && path != "/stream"
+        && path != "/api/audio/pcm"
+        && !path.starts_with("/api/recordings/file?")
+    {
         timeout(Duration::from_secs(5), socket.read_to_end(&mut body_bytes)).await??;
     }
     Ok((socket, body_bytes, status, content_type))
@@ -948,6 +1050,7 @@ async fn connect_remote(endpoint: &RemoteEndpoint) -> Result<RemoteStream> {
         TcpStream::connect(endpoint.socket),
     )
     .await??;
+    socket.set_nodelay(true)?;
     let ca_path = private_ca_path()?;
     let mut ca_reader =
         BufReader::new(File::open(&ca_path).with_context(|| {
@@ -1062,6 +1165,14 @@ async fn capture_info(State(state): State<WebState>) -> Json<Value> {
     let settings = state.settings.read().expect("settings poisoned").clone();
     let in_window = schedule_in_window(&settings.recording_schedule);
     Json(json!({
+        "source_width":runtime.source_width,
+        "source_height":runtime.source_height,
+        "source_fps":runtime.source_fps,
+        "preview_width":runtime.preview_width,
+        "preview_height":runtime.preview_height,
+        "displayed_fps":runtime.displayed_fps,
+        "ai_metrics": ai_metrics(),
+        "recording_target_fps":30,
         "requested_width": settings.width,
         "requested_height": settings.height,
         "requested_bitrate": settings.bitrate,
@@ -1610,7 +1721,7 @@ async fn recording_file(
     }
 }
 
-fn percent_encode_query(value: &str) -> String {
+pub fn percent_encode_query(value: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut encoded = String::with_capacity(value.len());
     for byte in value.bytes() {
@@ -1724,7 +1835,7 @@ async fn weekly_report(State(state): State<WebState>) -> Response {
 }
 
 fn report(state: WebState, days: u32) -> Response {
-    match state.repository.summary() {
+    match state.repository.summary_for_days(days) {
         Ok((persons, average)) => Json(json!({
             "period_days": days,
             "unique_persons": persons,
@@ -1743,23 +1854,62 @@ async fn audio_info(State(state): State<WebState>) -> Json<Value> {
     )
 }
 
-async fn audio_pcm(State(state): State<WebState>) -> Response {
+const MULAW: &str = "audio/x-monitor-mulaw-16000";
+fn mulaw(sample: i16) -> u8 {
+    let sign = if sample < 0 { 0x80 } else { 0 };
+    let magnitude = i32::from(sample).abs().min(32635) + 132;
+    let exponent = (24 - magnitude.leading_zeros()) as u8;
+    let mantissa = ((magnitude >> (exponent + 3)) & 15) as u8;
+    !(sign | (exponent << 4) | mantissa)
+}
+fn audio_bytes(data: &[u8], compressed: bool) -> Bytes {
+    if !compressed {
+        return Bytes::copy_from_slice(data);
+    }
+    let pcm: Vec<u8> = data
+        .iter()
+        .flat_map(|byte| {
+            let value = !*byte;
+            let amplitude = (((i32::from(value & 15) << 3) + 132) << ((value >> 4) & 7)) - 132;
+            (if value & 128 != 0 {
+                -amplitude
+            } else {
+                amplitude
+            } as i16)
+                .to_le_bytes()
+        })
+        .collect();
+    Bytes::from(pcm)
+}
+
+async fn audio_pcm(State(state): State<WebState>, headers: HeaderMap) -> Response {
+    let compact = compact_requested(&headers);
     let mut receiver = state.audio.subscribe();
     increment_audio_clients(&state.runtime, 1);
-    let runtime = state.runtime.clone();
+    let guard = AudioGuard(state.runtime.clone());
     let body = Body::from_stream(stream! {
-        let _guard = AudioGuard(runtime);
+        let _guard = guard;
         loop {
-            if receiver.changed().await.is_err() { break; }
-            let pcm = receiver.borrow().clone();
+            let pcm = match receiver.recv().await{
+                Ok(packet)=>packet,
+                Err(broadcast::error::RecvError::Lagged(_))=>continue,
+                Err(broadcast::error::RecvError::Closed)=>break,
+            };
             if pcm.is_empty() { continue; }
-            yield Ok::<Bytes, Infallible>(Bytes::copy_from_slice(&pcm));
+            let bytes=if compact {
+                Bytes::from(pcm.chunks_exact(2).map(|s|mulaw(i16::from_le_bytes([s[0],s[1]]))).collect::<Vec<_>>())
+            }else{Bytes::copy_from_slice(&pcm)};
+            yield Ok::<Bytes, Infallible>(bytes);
         }
     });
     let mut response = Response::new(body);
     response.headers_mut().insert(
         header::CONTENT_TYPE,
-        HeaderValue::from_static("application/octet-stream"),
+        HeaderValue::from_static(if compact {
+            MULAW
+        } else {
+            "application/octet-stream"
+        }),
     );
     response
         .headers_mut()
@@ -1767,16 +1917,32 @@ async fn audio_pcm(State(state): State<WebState>) -> Response {
     response
         .headers_mut()
         .insert("X-Audio-Channels", HeaderValue::from_static("1"));
-    response
-        .headers_mut()
-        .insert("X-Audio-DType", HeaderValue::from_static("int16"));
+    response.headers_mut().insert(
+        "X-Audio-DType",
+        HeaderValue::from_static(if compact { "mulaw" } else { "int16" }),
+    );
     response
 }
 
-async fn mjpeg_stream(State(state): State<WebState>) -> Response {
-    let receiver = state.preview.subscribe();
-    increment_clients(&state.runtime, 1);
-    jpeg_response(receiver, None, Some(PreviewGuard(state.runtime.clone())))
+fn compact_interval(bytes: usize) -> Duration {
+    Duration::from_secs_f64((bytes as f64 / (94. * 1024.)).max(0.055))
+}
+fn compact_requested(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-monitor-profile")
+        .is_some_and(|v| v == "compact-v1")
+}
+async fn mjpeg_stream(State(state): State<WebState>, headers: HeaderMap) -> Response {
+    let receiver = if compact_requested(&headers) {
+        state.preview.compact.subscribe()
+    } else {
+        state.preview.subscribe()
+    };
+    jpeg_response(
+        receiver,
+        None,
+        Some(PreviewGuard::new(state.runtime.clone())),
+    )
 }
 
 fn jpeg_response(
@@ -1814,9 +1980,17 @@ fn jpeg_response(
     response
 }
 
-struct PreviewGuard(Arc<RwLock<RuntimeStatus>>);
+/// Keeps local capture running while a web or desktop viewer is attached.
+pub struct PreviewGuard(Arc<RwLock<RuntimeStatus>>,bool);
+impl PreviewGuard {
+    pub fn new(runtime: Arc<RwLock<RuntimeStatus>>) -> Self {
+        increment_clients(&runtime, 1);
+        Self(runtime,false)
+    }
+}
 impl Drop for PreviewGuard {
     fn drop(&mut self) {
+        if self.1 && let Ok(mut s)=self.0.write(){ s.native_clients=s.native_clients.saturating_sub(1); }
         increment_clients(&self.0, -1);
     }
 }
@@ -1852,6 +2026,55 @@ fn internal_error(error: impl std::fmt::Display) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_viewer_is_bounded_and_releases_capture() {
+        let hub=PreviewHub::new();
+        let status=Arc::new(RwLock::new(RuntimeStatus::new(&Settings::default())));
+        let (guard,mut rx)=hub.subscribe_native(status.clone());
+        assert_eq!(status.read().unwrap().native_clients,1);
+        let frame=||monitor_media::PreviewFrame::Mjpeg(&[1,2,3],true);
+        assert_eq!(hub.publish_frame(frame()).unwrap(),3);
+        assert_eq!(hub.publish_frame(frame()).unwrap(),0);
+        assert!(matches!(rx.try_recv(),Ok(LocalFrame::Jpeg(_))));
+        drop((guard,rx));
+        assert_eq!(status.read().unwrap().preview_clients,0);
+        assert_eq!(status.read().unwrap().native_clients,0);
+    }
+
+    #[test]
+    fn compact_profile_is_opt_in_and_paced() {
+        let mut h = HeaderMap::new();
+        assert!(!compact_requested(&h));
+        h.insert("x-monitor-profile", HeaderValue::from_static("compact-v1"));
+        assert!(compact_requested(&h));
+        assert_eq!(compact_interval(94 * 1024), Duration::from_secs(1));
+        assert!(compact_interval(1024) >= Duration::from_millis(50));
+    }
+
+    #[test]
+    fn compact_audio_handles_sample_extremes_and_legacy_payloads() {
+        assert_eq!(mulaw(0), 255);
+        assert_eq!(mulaw(i16::MIN), 0);
+        assert_eq!(mulaw(i16::MAX), 128);
+        for sample in i16::MIN..=i16::MAX {
+            let decoded = audio_bytes(&[mulaw(sample)], true);
+            assert!(i16::from_le_bytes([decoded[0], decoded[1]]).abs_diff(sample) <= 644);
+        }
+        assert_eq!(&audio_bytes(&[1, 2, 3], false)[..], &[1, 2, 3]);
+    }
+
+    #[test]
+    fn audio_keeps_packets_published_in_a_burst() {
+        let hub = AudioHub::new();
+        let mut rx = hub.subscribe();
+        for n in 0..8 {
+            hub.publish(vec![n]);
+        }
+        for n in 0..8 {
+            assert_eq!(*rx.try_recv().unwrap(), vec![n]);
+        }
+    }
 
     #[test]
     fn remote_jpeg_parser_waits_for_complete_content_length() {
@@ -1993,4 +2216,9 @@ mod tests {
             "remote:0:active:2026-08-18/test.mp4"
         );
     }
+}
+
+fn ai_metrics() -> serde_json::Value {
+    let s = monitor_media::ai::host::state();
+    json!({"mode":monitor_media::ai::host::mode(), "pose_engine":s.pose,"face_engine":s.face,"reid_engine":s.reid, "engine":s.engine, "ms":s.ms, "fps":s.fps,"failed":!s.error.is_empty()})
 }

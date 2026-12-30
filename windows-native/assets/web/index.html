@@ -376,7 +376,6 @@
     .site-select:disabled { cursor:wait; color:#7a818c; background:#f4f5f7; }
     .health { display:flex; align-items:center; gap:8px; color:#178c50; font-weight:650; }
     .health::before { content:''; width:9px; height:9px; border-radius:50%; background:#21a862; box-shadow:0 0 0 4px #e3f5eb; }
-    .alert-link { margin-left:auto; text-decoration:none; color:#fff; background:#4f46e5; padding:12px 18px; border-radius:8px; font-weight:650; }
     .dashboard { padding:28px 30px 34px; display:grid; grid-template-columns:minmax(0,1.9fr) minmax(320px,.95fr); gap:34px; max-width:1600px; }
     .section-title { margin:0 0 14px; font-size:20px; }
     .video-frame { background:#111; border:1px solid #d9dce2; border-radius:10px; overflow:hidden; box-shadow:0 1px 2px rgba(15,23,42,.04); }
@@ -430,12 +429,12 @@
     <nav class="side-nav" aria-label="主导航">
       <div class="brand"><img src="data:image/png;base64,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" alt="智能监控"></div>
       <a class="side-link active" href="/"><i class="bi bi-display"></i><span>实时画面</span></a>
-      <a class="side-link" href="/history"><i class="bi bi-clock-history"></i><span>历史记录</span></a>
+      <a class="side-link" href="/analysis"><i class="bi bi-people"></i><span>智能分析</span></a>
       <a class="side-link" href="/recordings"><i class="bi bi-play-circle"></i><span>录像回放</span></a>
-      <a class="side-link side-bottom" href="#camera-settings"><i class="bi bi-gear"></i><span>设备</span></a>
+      <a class="side-link side-bottom" href="/devices"><i class="bi bi-gear"></i><span>设备</span></a>
     </nav>
     <main class="workspace">
-      <header class="topbar"><h1>智能监控</h1><select id="camera-select" class="site-select" aria-label="选择摄像头" disabled><option value="">正在读取摄像头...</option></select><div class="health">系统运行正常</div><a class="alert-link" href="/history"><i class="bi bi-exclamation-triangle"></i> 查看异常</a></header>
+      <header class="topbar"><h1>智能监控</h1><select id="camera-select" class="site-select" aria-label="选择摄像头" disabled><option value="">正在读取摄像头...</option></select><div class="health">系统运行正常</div></header>
       <div class="dashboard">
         <section class="monitor-column">
           <h2 class="section-title">实时画面</h2>
@@ -527,7 +526,14 @@
       }
     }
 
+    // Recording endpoints change this host. A selected remote host only exposes status.
+    function viewingRemote() {
+      return cameraSelect.value.startsWith("remote:") || activeStreamUrl.startsWith("/api/remote_stream/");
+    }
+
     function updateRecordButtons(mode, busy = false) {
+      busy ||= viewingRemote();
+      if (recordToggle) recordToggle.title = viewingRemote() ? "远程录像仅供查看，请在对应电脑修改" : "本机录像模式";
       if (recordToggle) {
         recordToggle.value = mode || "off";
         recordToggle.disabled = busy;
@@ -537,7 +543,7 @@
         appRecordToggle.classList.toggle("active", mode !== "off");
         appRecordToggle.disabled = busy;
       }
-      if (schedulePanel) schedulePanel.hidden = mode !== "schedule";
+      if (schedulePanel) schedulePanel.hidden = mode !== "schedule" || viewingRemote();
     }
 
     function appendUint8Arrays(left, right) {
@@ -1140,6 +1146,7 @@
     });
 
     async function changeRecordingMode() {
+      if (viewingRemote()) return;
       const mode = recordToggle ? recordToggle.value : "off";
       updateRecordButtons(mode, true);
       try {
@@ -1149,11 +1156,12 @@
           body: JSON.stringify({ mode })
         });
         const d = await res.json();
+        if (!res.ok) throw Error(d.detail || "录像模式切换失败");
         updateRecordingInfo(d);
       } catch (e) {
         await loadCamSettings();
         if (recordStatus) {
-          recordStatus.textContent = "录像模式切换失败";
+          recordStatus.textContent = e.message || "录像模式切换失败";
           recordStatus.style.color = "#ef4444";
         }
       }
@@ -1162,7 +1170,7 @@
     if (recordToggle) recordToggle.addEventListener("change", changeRecordingMode);
 
     async function saveRecordingSchedule() {
-      if (!scheduleApply) return;
+      if (!scheduleApply || viewingRemote()) return;
       const days = scheduleDayInputs.filter((input) => input.checked).map((input) => parseInt(input.value, 10));
       scheduleApply.disabled = true;
       scheduleMsg.textContent = "";

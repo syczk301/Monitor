@@ -1,0 +1,20 @@
+[package]
+name = "monitor-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+windows-sys = { version="0.61", features=["Win32_Foundation","Win32_Security_Cryptography"] }
+anyhow.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+crossbeam-channel.workspace = true
+ort = {version="=2.0.0-rc.10", default-features=false, features=["std","load-dynamic","directml"]}
+jpeg-decoder = {version="0.3",default-features=false}
+image = {version="0.25",default-features=false,features=["jpeg"]}
+
+[dev-dependencies]
+tempfile.workspace = true

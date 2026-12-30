@@ -1,6 +1,6 @@
 ﻿param(
     [string]$CurrentExe,
-    [string]$CurrentVersion = '4.8.4',
+    [string]$CurrentVersion = '1.0.0',
     [int]$ParentId = 0,
     [switch]$CheckOnly,
     [switch]$LibraryOnly
@@ -41,7 +41,10 @@ function Get-UpdateCandidate($Release, [string]$InstalledVersion) {
     if ($null -eq $Release) { return $null }
     if ($Release.draft -or $Release.prerelease) { return $null }
     $version = ConvertTo-ReleaseVersion $Release.tag_name
-    if ($version -le (ConvertTo-ReleaseVersion $InstalledVersion)) { return $null }
+    $installed = ConvertTo-ReleaseVersion $InstalledVersion
+    # The GPUI version series restarted at 1.0.0 after the legacy 4.x builds.
+    if ($installed.Major -eq 1 -and $version.Major -eq 4) { return $null }
+    if ($version -le $installed) { return $null }
     $tag = [Uri]::EscapeDataString([string]$Release.tag_name)
     $prefix = "https://github.com/syczk301/Monitor/releases/download/$tag/"
     $assets = @{}
@@ -67,7 +70,7 @@ function Get-UpdateCandidate($Release, [string]$InstalledVersion) {
 function New-UpdateWebClient {
     $client = New-Object System.Net.WebClient
     $client.Encoding = [Text.Encoding]::UTF8
-    $client.Headers['User-Agent'] = 'CameraMonitor-Updater/4.8'
+    $client.Headers['User-Agent'] = "CameraMonitor-Updater/$CurrentVersion"
     $client.Headers['Accept'] = 'application/vnd.github+json'
     return $client
 }

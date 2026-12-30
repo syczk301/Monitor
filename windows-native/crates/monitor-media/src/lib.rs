@@ -1,4 +1,9 @@
+pub use monitor_ai as ai;
+mod ks;
+mod recording_audio;
+pub mod uvc;
 mod connection_endpoints;
+pub mod h264;
 pub use connection_endpoints::{ConnectionEndpoint, connection_endpoints};
 
 use anyhow::{Context, Result};
@@ -90,6 +95,13 @@ pub struct RuntimeStatus {
     pub inference_fps: f64,
     pub tracked_targets: u32,
     pub preview_clients: u32,
+    pub native_clients: u32,
+    pub source_width: u32,
+    pub source_height: u32,
+    pub source_fps: f64,
+    pub preview_width: u32,
+    pub preview_height: u32,
+    pub displayed_fps: f64,
     pub audio_clients: u32,
     pub preview_status: String,
     pub preview_error: String,
@@ -120,6 +132,13 @@ impl RuntimeStatus {
             inference_fps: 0.0,
             tracked_targets: 0,
             preview_clients: 0,
+            native_clients: 0,
+            source_width: 0,
+            source_height: 0,
+            source_fps: 0.,
+            preview_width: 0,
+            preview_height: 0,
+            displayed_fps: 0.,
             audio_clients: 0,
             preview_status: "idle".into(),
             preview_error: String::new(),
@@ -142,11 +161,21 @@ enum RecorderCommand {
     Shutdown,
 }
 
-pub type PreviewPublisher = Arc<dyn Fn(Vec<u8>) + Send + Sync + 'static>;
+pub enum PreviewFrame<'a>{
+    Bitmap(&'a windows::Graphics::Imaging::SoftwareBitmap,bool),
+    Mjpeg(&'a [u8],bool),
+}
+pub struct NativeFrame {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+pub type PreviewPublisher = Arc<dyn Fn(PreviewFrame<'_>) -> Result<usize> + Send + Sync + 'static>;
 pub type AudioPublisher = Arc<dyn Fn(Vec<u8>) + Send + Sync + 'static>;
 
 struct PreviewReader {
     _capture: MediaCapture,
+    dimensions: (u32,u32),
     reader: MediaFrameReader,
     started: bool,
     sample_started: Instant,
@@ -325,6 +354,8 @@ fn recorder_thread(
         set_error(&status, format!("COM initialization failed: {error}"));
         return;
     }
+    let mut direct:Option<uvc::Session>=None;
+    let mut attempted=false;
     let mut capture: Option<MediaCapture> = None;
     let mut recording = None;
     let mut active_paths: Option<(PathBuf, PathBuf)> = None;
@@ -332,6 +363,7 @@ fn recorder_thread(
     let mut retry_at = Instant::now();
     let mut frame_reader: Option<PreviewReader> = None;
     let mut last_preview = Instant::now();
+    let mut last_viewer = Instant::now();
     let mut preview_timer = PreviewTimerResolution::default();
     let mut selected_camera_id =
         (!settings.camera_id.is_empty()).then(|| settings.camera_id.clone());
@@ -352,12 +384,13 @@ fn recorder_thread(
             settings.fps,
             last_preview.elapsed(),
         );
-        match commands.recv_timeout(command_timeout) {
+        match commands.recv_timeout(if direct.is_some(){Duration::ZERO}else{command_timeout}) {
             Ok(RecorderCommand::Shutdown)
             | Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
             Ok(RecorderCommand::SetMode(mode)) => settings.recording_mode = mode,
             Ok(RecorderCommand::SetSchedule(schedule)) => settings.recording_schedule = schedule,
             Ok(RecorderCommand::SetCaptureSettings(width, height, fps, bitrate, response)) => {
+                drop(direct.take()); attempted=false;
                 finish_recording(&mut recording, &mut active_paths, &status);
                 segment_hour = None;
                 stop_preview_reader(&mut frame_reader);
@@ -384,6 +417,7 @@ fn recorder_thread(
             Ok(RecorderCommand::SelectCamera(camera_id, response)) => {
                 let result = find_camera(&camera_id);
                 if let Ok(device) = &result {
+                drop(direct.take()); attempted=false;
                     finish_recording(&mut recording, &mut active_paths, &status);
                     segment_hour = None;
                     stop_preview_reader(&mut frame_reader);
@@ -430,6 +464,25 @@ fn recorder_thread(
             RecordingMode::Off => false,
         };
         let current_hour = now.hour();
+        let interested=ai::host::enabled()||status.read().is_ok_and(|s|s.preview_clients>0);
+        if !attempted && capture.is_none() && (should_record||interested) && (settings.width,settings.height)==(1920,1080){
+            attempted=true;
+            match uvc::Session::start(selected_camera_id.as_deref(),status.clone()){
+                Ok(session)=>direct=Some(session),
+                Err(e)=>tracing::info!(%e,"using MediaCapture"),
+            }
+        }
+        if let Some(session)=direct.as_mut(){
+            match session.tick(&settings,should_record,current_hour,preview.as_ref()){
+                Ok(true)=>continue,
+                Ok(false)=>{drop(direct.take());attempted=false;continue;},
+                Err(e)=>{
+                    tracing::warn!(%e,"UVC stream failed; restoring MediaCapture");
+                    drop(direct.take());
+                    update(&status,|s|s.preview_error=format!("4K 采集失败：{e:#}"));
+                }
+            }
+        }
         let rotate = segment_hour.is_some_and(|hour| hour != current_hour);
 
         if (!should_record || rotate) && recording.is_some() {
@@ -447,11 +500,23 @@ fn recorder_thread(
                 s.recording_active = false;
                 s.recording_status = idle_status.into();
             });
-            let live_clients = status
-                .read()
-                .map(|s| s.preview_clients + s.audio_clients)
-                .unwrap_or(0);
-            if live_clients > 0 && capture.is_none() && Instant::now() >= retry_at {
+            // WASAPI owns audio independently. Release the preview camera after
+            // a short grace period for tab changes or a reconnect.
+            let viewers = u32::from(ai::host::enabled()) + status.read().map(|s| s.preview_clients).unwrap_or(0);
+            if viewers == 0 {
+                if capture.is_some() && last_viewer.elapsed() >= Duration::from_secs(2) {
+                    stop_preview_reader(&mut frame_reader);
+                    close_capture(&mut capture);
+                    update(&status, |s| {
+                        s.capture_status = "idle".into();
+                        s.fps = 0.0;
+                        s.preview_error.clear();
+                    });
+                }
+            } else {
+                last_viewer = Instant::now();
+            }
+            if viewers > 0 && capture.is_none() && Instant::now() >= retry_at {
                 if let Err(error) =
                     ensure_capture(&mut capture, selected_camera_id.as_deref(), &status)
                 {
@@ -514,10 +579,11 @@ fn recorder_thread(
                 segment_hour = Some(current_hour);
                 active_paths = Some((started.partial.clone(), started.final_path));
                 recording = Some(started.recording);
+                if let Some(camera)=capture.as_ref(){let _=configure_source(camera,&status,false);}
                 update(&status, |s| {
                     s.capture_status = "running".into();
                     s.microphone_status = "running".into();
-                    s.fps = settings.fps as f64;
+                    s.fps = 30.;
                     s.width = started.width;
                     s.height = started.height;
                     s.encoder = started.encoder.into();
@@ -547,6 +613,7 @@ fn recorder_thread(
             }
         }
     }
+    drop(direct);
     finish_recording(&mut recording, &mut active_paths, &status);
     stop_preview_reader(&mut frame_reader);
     close_capture(&mut capture);
@@ -752,29 +819,33 @@ fn publish_preview_if_needed(
     publisher: Option<&PreviewPublisher>,
     last_preview: &mut Instant,
 ) {
-    let clients = status.read().map(|s| s.preview_clients).unwrap_or(0);
-    if clients == 0 {
-        if let Some(active) = reader.as_mut() {
-            active.sample_frames = 0;
-            active.sample_started = Instant::now();
-        }
+    let (clients, native, source) = status.read().map(|s| (s.preview_clients,s.native_clients>0,(s.source_width,s.source_height))).unwrap_or_default();
+    if clients == 0 && !ai::host::enabled() {
+        if reader.is_none() { return; }
+        stop_preview_reader(reader);
         update(status, |s| {
             s.preview_status = "idle".into();
+            s.preview_width=0; s.preview_height=0; s.displayed_fps=0.;
             s.preview_fps = 0.0;
             s.preview_frame_ms = 0.0;
         });
         return;
     }
+    let dimensions = if native && source.0>0 && source.1>0 {
+        fit_dimensions(source.0,source.1,3840)
+    } else { preview_dimensions(width,height) };
+    if reader.as_ref().is_some_and(|r|r.dimensions!=dimensions){stop_preview_reader(reader);}
     let frame_interval = preview_frame_interval(fps);
     if publisher.is_none() || last_preview.elapsed() < frame_interval {
         return;
     }
-    *last_preview = Instant::now();
+    let now=Instant::now();
+    *last_preview = (*last_preview + frame_interval).max(now - frame_interval / 3);
     if reader.is_none() {
         match capture
             .as_ref()
             .context("camera is not initialized")
-            .and_then(|_| create_shared_preview_reader(camera_id, width, height))
+            .and_then(|_| create_shared_preview_reader(camera_id, dimensions, "BGRA8"))
         {
             Ok(active) => {
                 *reader = Some(active);
@@ -824,7 +895,7 @@ fn publish_preview_if_needed(
         }
     }
     let encode_started = Instant::now();
-    let result = (|| -> Result<Option<Vec<u8>>> {
+    let result = (|| -> Result<Option<usize>> {
         let frame = match reader
             .as_ref()
             .context("preview reader is unavailable")?
@@ -836,13 +907,16 @@ fn publish_preview_if_needed(
             Err(error) => return Err(error.into()),
         };
         let bitmap = frame.VideoMediaFrame()?.SoftwareBitmap()?;
-        let jpeg = encode_jpeg(&bitmap);
+        let preview_frame=PreviewFrame::Bitmap(&bitmap,native);
+        ai::host::submit(||preview_frame.jpeg(true),||status.read().map(|s|s.recording_file.clone()).unwrap_or_default());
+        let published = if clients>0 {publisher.expect("publisher checked")(preview_frame)} else {Ok(0)};
         let _ = bitmap.Close();
         let _ = frame.Close();
-        jpeg.map(Some)
+        published.map(Some)
     })();
     match result {
-        Ok(Some(jpeg)) => {
+        Ok(Some(0)) => {} // No viewer needed this frame.
+        Ok(Some(frame_bytes)) => {
             let active = reader.as_mut().expect("preview reader initialized");
             active.sample_frames += 1;
             let elapsed = active.sample_started.elapsed().as_secs_f64();
@@ -855,13 +929,13 @@ fn publish_preview_if_needed(
                 s.preview_status = "running".into();
                 s.preview_error.clear();
                 s.preview_encode_ms = encode_started.elapsed().as_secs_f64() * 1000.0;
-                s.preview_frame_bytes = jpeg.len();
+                s.preview_frame_bytes = frame_bytes;
+                (s.preview_width,s.preview_height)=dimensions;
                 if let Some(fps) = measured_fps {
                     s.preview_fps = fps;
                     s.preview_frame_ms = 1000.0 / fps;
                 }
             });
-            publisher.expect("publisher checked")(jpeg);
         }
         Ok(None) => {
             // No new camera frame yet: retry soon instead of skipping a full frame interval.
@@ -881,7 +955,7 @@ fn publish_preview_if_needed(
 const RECORDER_IDLE_POLL_INTERVAL: Duration = Duration::from_millis(15);
 
 fn preview_frame_interval(fps: u32) -> Duration {
-    Duration::from_secs_f64(1.0 / f64::from(fps.clamp(1, 60)))
+    Duration::from_secs_f64(1.0 / f64::from(fps.clamp(1, 30)))
 }
 
 fn preview_command_timeout(
@@ -901,21 +975,23 @@ const PREVIEW_MAX_EDGE: u32 = 1280;
 pub const PREVIEW_JPEG_QUALITY: f32 = 0.60;
 
 fn preview_dimensions(width: u32, height: u32) -> (u32, u32) {
+    fit_dimensions(width, height, PREVIEW_MAX_EDGE)
+}
+
+fn fit_dimensions(width: u32, height: u32, edge: u32) -> (u32, u32) {
     let longest_edge = width.max(height);
-    if longest_edge <= PREVIEW_MAX_EDGE || longest_edge == 0 {
+    if longest_edge <= edge || longest_edge == 0 {
         return (width, height);
     }
-    let scaled_width =
-        (u64::from(width) * u64::from(PREVIEW_MAX_EDGE) / u64::from(longest_edge)) as u32;
-    let scaled_height =
-        (u64::from(height) * u64::from(PREVIEW_MAX_EDGE) / u64::from(longest_edge)) as u32;
+    let scaled_width = (u64::from(width) * u64::from(edge) / u64::from(longest_edge)) as u32;
+    let scaled_height = (u64::from(height) * u64::from(edge) / u64::from(longest_edge)) as u32;
     (scaled_width.max(2) & !1, scaled_height.max(2) & !1)
 }
 
 fn create_shared_preview_reader(
     camera_id: Option<&str>,
-    width: u32,
-    height: u32,
+    (preview_width,preview_height): (u32,u32),
+    subtype: &str,
 ) -> Result<PreviewReader> {
     let capture = MediaCapture::new()?;
     let initialization = MediaCaptureInitializationSettings::new()?;
@@ -938,11 +1014,10 @@ fn create_shared_preview_reader(
         }
     }
     let source = selected.context("no color frame source is available")?;
-    let (preview_width, preview_height) = preview_dimensions(width, height);
     let reader = capture
         .CreateFrameReaderWithSubtypeAndSizeAsync(
             &source,
-            &HSTRING::from("BGRA8"),
+            &HSTRING::from(subtype),
             BitmapSize {
                 Width: preview_width,
                 Height: preview_height,
@@ -952,6 +1027,7 @@ fn create_shared_preview_reader(
     reader.SetAcquisitionMode(MediaFrameReaderAcquisitionMode::Realtime)?;
     Ok(PreviewReader {
         _capture: capture,
+        dimensions: (preview_width,preview_height),
         reader,
         started: false,
         sample_started: Instant::now(),
@@ -959,34 +1035,95 @@ fn create_shared_preview_reader(
     })
 }
 
-fn encode_jpeg(bitmap: &windows::Graphics::Imaging::SoftwareBitmap) -> Result<Vec<u8>> {
-    let stream = InMemoryRandomAccessStream::new()?;
-    let options = BitmapPropertySet::new()?;
-    let quality = BitmapTypedValue::Create(
-        &PropertyValue::CreateSingle(PREVIEW_JPEG_QUALITY)?,
-        PropertyType::Single,
-    )?;
-    options.Insert(&HSTRING::from("ImageQuality"), &quality)?;
-    let encoder = BitmapEncoder::CreateWithEncodingOptionsAsync(
-        BitmapEncoder::JpegEncoderId()?,
-        &stream,
-        &options,
-    )?
-    .join()?;
-    encoder.SetSoftwareBitmap(bitmap)?;
-    encoder.FlushAsync()?.join()?;
-    let size: u32 = stream
-        .Size()?
-        .try_into()
-        .context("JPEG frame is too large")?;
-    let input = stream.GetInputStreamAt(0)?;
-    let reader = DataReader::CreateDataReader(&input)?;
-    let loaded = reader.LoadAsync(size)?.join()?;
-    let mut bytes = vec![0; loaded as usize];
-    reader.ReadBytes(&mut bytes)?;
-    let _ = reader.Close();
-    let _ = stream.Close();
-    Ok(bytes)
+impl PreviewFrame<'_> {
+    pub fn native(&self) -> Result<NativeFrame> {
+        use windows::{core::Interface,Graphics::Imaging::BitmapBufferAccessMode,Win32::System::WinRT::IMemoryBufferByteAccess};
+        let Self::Bitmap(bitmap,_)=self else{anyhow::bail!("not BGRA")};
+        anyhow::ensure!(bitmap.BitmapPixelFormat()? == BitmapPixelFormat::Bgra8,"expected BGRA8");
+        let width=u32::try_from(bitmap.PixelWidth()?)?;
+        let height=u32::try_from(bitmap.PixelHeight()?)?;
+        anyhow::ensure!((1..=3840).contains(&width) && (1..=3840).contains(&height),"invalid frame dimensions");
+        let lock=bitmap.LockBuffer(BitmapBufferAccessMode::Read)?;
+        let plane=lock.GetPlaneDescription(0)?;
+        let reference=lock.CreateReference()?;
+        let access:IMemoryBufferByteAccess=reference.cast()?;
+        let mut ptr=std::ptr::null_mut();
+        let mut capacity=0;
+        unsafe {access.GetBuffer(&mut ptr,&mut capacity)?};
+        let start=usize::try_from(plane.StartIndex)?;
+        let stride=usize::try_from(plane.Stride)?;
+        let row=width as usize*4;
+        let rows=height as usize;
+        let end=start+stride*(rows-1)+row;
+        anyhow::ensure!(!ptr.is_null() && stride>=row && end<=capacity as usize,"invalid BGRA plane");
+        // The read lock and reference outlive the only copy into GPUI-owned memory.
+        let bytes=unsafe{std::slice::from_raw_parts(ptr.add(start),end-start)};
+        let pixels=if stride==row {bytes.to_vec()} else {
+            let mut out=Vec::with_capacity(row*rows);
+            for line in bytes.chunks(stride){out.extend_from_slice(&line[..row]);}
+            out
+        };
+        Ok(NativeFrame{width,height,pixels})
+    }
+
+    pub fn jpeg(&self, compact: bool) -> Result<Vec<u8>> {
+        let edge=if compact {448} else {PREVIEW_MAX_EDGE};
+        let scaled;
+        let bitmap=match self{
+            Self::Bitmap(b,_)=>*b,
+            Self::Mjpeg(jpeg,_)=>{
+                let input=InMemoryRandomAccessStream::new()?;
+                let writer=windows::Storage::Streams::DataWriter::CreateDataWriter(&input)?;
+                writer.WriteBytes(jpeg)?;
+                writer.StoreAsync()?.join()?;
+                writer.DetachStream()?;
+                input.Seek(0)?;
+                let decoder=BitmapDecoder::CreateAsync(&input)?.join()?;
+                let transform=BitmapTransform::new()?;
+                transform.SetScaledWidth(edge)?;
+                transform.SetScaledHeight(edge*9/16)?;
+                scaled=decoder.GetSoftwareBitmapTransformedAsync(BitmapPixelFormat::Bgra8,BitmapAlphaMode::Ignore,&transform,ExifOrientationMode::IgnoreExifOrientation,ColorManagementMode::DoNotColorManage)?.join()?;
+                &scaled
+            }
+        };
+        let quality = if compact { 0.38 } else { PREVIEW_JPEG_QUALITY };
+        let stream = InMemoryRandomAccessStream::new()?;
+        let options = BitmapPropertySet::new()?;
+        let quality =
+            BitmapTypedValue::Create(&PropertyValue::CreateSingle(quality)?, PropertyType::Single)?;
+        options.Insert(&HSTRING::from("ImageQuality"), &quality)?;
+        let encoder = BitmapEncoder::CreateWithEncodingOptionsAsync(
+            BitmapEncoder::JpegEncoderId()?,
+            &stream,
+            &options,
+        )?
+        .join()?;
+        encoder.SetSoftwareBitmap(bitmap)?;
+        let limit=if compact {448} else {PREVIEW_MAX_EDGE};
+        if bitmap.PixelWidth()? as u32 > limit || bitmap.PixelHeight()? as u32 > limit {
+            let (width, height) = fit_dimensions(
+                bitmap.PixelWidth()? as u32,
+                bitmap.PixelHeight()? as u32,
+                limit,
+            );
+            let transform = encoder.BitmapTransform()?;
+            transform.SetScaledWidth(width)?;
+            transform.SetScaledHeight(height)?;
+        }
+        encoder.FlushAsync()?.join()?;
+        let size: u32 = stream
+            .Size()?
+            .try_into()
+            .context("JPEG frame is too large")?;
+        let input = stream.GetInputStreamAt(0)?;
+        let reader = DataReader::CreateDataReader(&input)?;
+        let loaded = reader.LoadAsync(size)?.join()?;
+        let mut bytes = vec![0; loaded as usize];
+        reader.ReadBytes(&mut bytes)?;
+        let _ = reader.Close();
+        let _ = stream.Close();
+        Ok(bytes)
+    }
 }
 
 struct StartedRecording {
@@ -1037,6 +1174,39 @@ fn start_recording(
     }
 }
 
+// Select a physical mode before recording. The MP4 profile and the remote
+// NV12 reader have their own dimensions; do not upscale a lower-resolution sensor.
+fn configure_source(camera:&MediaCapture,status:&Arc<RwLock<RuntimeStatus>>,select:bool)->Result<()>{
+    for entry in camera.FrameSources()? {
+        let src=entry.Value()?;
+        if src.Info()?.SourceKind()?!=MediaFrameSourceKind::Color {continue;}
+        if select {
+            let mut modes=Vec::new();
+            for format in src.SupportedFormats()? {
+                let Ok(v)=format.VideoFormat() else {continue};
+                let (w,h)=(v.Width()?,v.Height()?);
+                let r=format.FrameRate()?;
+                let fps=r.Numerator()? as f64/r.Denominator()?.max(1) as f64;
+                if w<=3840 && h<=2160 && w*9==h*16 && fps>=29.9 {
+                    let nv12=format.Subtype()?.to_string().eq_ignore_ascii_case("NV12");
+                    modes.push(((w,(fps-30.).abs()<0.1,nv12),format));
+                }
+            }
+            modes.sort_by_key(|m|std::cmp::Reverse(m.0));
+            for (_,format) in modes {
+                if src.CurrentFormat()?==format || src.SetFormatAsync(&format).and_then(|op|op.join()).is_ok(){break;}
+            }
+        }
+        let active=src.CurrentFormat()?;
+        let v=active.VideoFormat()?;
+        let r=active.FrameRate()?;
+        let (w,h,fps)=(v.Width()?,v.Height()?,r.Numerator()? as f64/r.Denominator()?.max(1) as f64);
+        update(status,|s|{s.source_width=w;s.source_height=h;s.source_fps=fps;});
+        break;
+    }
+    Ok(())
+}
+
 fn ensure_capture(
     capture: &mut Option<MediaCapture>,
     camera_id: Option<&str>,
@@ -1045,6 +1215,11 @@ fn ensure_capture(
     if capture.is_some() {
         return Ok(());
     }
+    update(status, |s| {
+        s.source_width=0;
+        s.source_height=0;
+        s.source_fps=0.;
+    });
     let native = MediaCapture::new()?;
     let initialization = MediaCaptureInitializationSettings::new()?;
     initialization.SetMemoryPreference(MediaCaptureMemoryPreference::Auto)?;
@@ -1080,6 +1255,9 @@ fn ensure_capture(
         set_error(&failure_status, message);
         Ok(())
     }))?;
+    if let Err(error)=configure_source(&native,status,true) {
+        tracing::warn!(%error,"camera source negotiation failed, retaining driver format");
+    }
     *capture = Some(native);
     Ok(())
 }
