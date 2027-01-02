@@ -19,10 +19,7 @@ internal data class PairedComputer(
         if (config.pairedLan() == null || config.lanBinding != binding ||
             config.tailscale.serverName != name || config.tailscale.baseUrl != tailscale ||
             URI(tailscale).host?.endsWith(".ts.net") != true) return null
-        val address = tailscaleIp.ifBlank { resolve(URI(tailscale).host) ?: return null }
-        val parts = address.split('.').map { it.toIntOrNull() ?: return null }
-        if (parts.size != 4 || parts[0] != 100 || parts[1] !in 64..127 || parts.any { it !in 0..255 }) return null
-        return config.copy(mode = TransportMode.SYSTEM, system = config.tailscale, systemRelayIp = address)
+        return config.systemRoute(tailscaleIp, resolve)
     }
 
     fun seed(old: AppConfig): AppConfig {
@@ -126,4 +123,22 @@ internal fun AppConfig.probeComputer(network: android.net.Network? = null): Bool
         }
     } catch (_: Exception) { false }
     finally { client.connectionPool.evictAll() }
+}
+
+// A public install can learn the endpoint over HTTPS without sharing LAN credentials.
+internal fun AppConfig.vpnCandidate(pair: PairedComputer?, resolve: (String) -> String?): AppConfig? {
+    if (!adaptive || profile().serverName.isBlank() || tailscale.serverName != profile().serverName) return null
+    if (lanBinding.isNotEmpty()) return pair?.systemRemote(this, resolve)
+    if (!tailscale.automaticAddress) return null
+    return systemRoute("", resolve)
+}
+
+private fun AppConfig.systemRoute(ip: String, resolve: (String) -> String?): AppConfig? {
+    val url = runCatching { URI(tailscale.baseUrl) }.getOrNull() ?: return null
+    if (url.scheme != "https" || url.host?.endsWith(".ts.net") != true || url.userInfo != null ||
+        url.query != null || url.fragment != null || url.path.isNotEmpty() || url.port == 0 || url.port > 65535) return null
+    val address = ip.ifBlank { resolve(url.host) ?: return null }
+    val parts = address.split('.').map { it.toIntOrNull() ?: return null }
+    if (parts.size != 4 || parts[0] != 100 || parts[1] !in 64..127 || parts.any { it !in 0..255 }) return null
+    return copy(mode = TransportMode.SYSTEM, system = tailscale, systemRelayIp = address)
 }

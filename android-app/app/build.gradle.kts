@@ -22,8 +22,8 @@ android {
         minSdk = 26
         targetSdk = 35
         // New Android release series: 1,000,000 + major*10000 + minor*100 + patch.
-        versionCode = 1010001
-        versionName = "1.0.1"
+        versionCode = 1010002
+        versionName = "1.0.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

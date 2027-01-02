@@ -87,6 +87,8 @@ fun SettingsScreen(uiState: AppUiState, onSave: (AppConfig) -> Unit,
                         Text("切换 Wi-Fi 或移动网络时自动重连。连续失败后尝试同一电脑的备用线路，弱网时降低预览流量。",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text("当前线路 · " + (if (uiState.systemRemote) "Tailscale（系统）" else uiState.config.mode.label) + if (uiState.config.lanBinding.isNotEmpty()) " · 已配对 " + uiState.config.system.serverName else "", color = MaterialTheme.colorScheme.primary)
+                        val address = if (uiState.systemRemote) uiState.config.tailscale.baseUrl else uiState.config.baseUrl
+                        if (address.isNotBlank()) Text(address, style = MaterialTheme.typography.bodySmall)
                     }
                     Switch(checked = draft.adaptive, onCheckedChange = { draft = draft.copy(adaptive = it) })
                 }
@@ -107,7 +109,7 @@ fun SettingsScreen(uiState: AppUiState, onSave: (AppConfig) -> Unit,
                 }
                 Spacer(Modifier.height(14.dp))
                 OutlinedTextField(value = baseUrl, onValueChange = { draft = draft.withProfile(profile.copy(baseUrl = it, serverName = "")) }, modifier = Modifier.fillMaxWidth(),
-                    label = { Text("服务器地址") }, placeholder = { Text(if (draft.mode == TransportMode.TAILSCALE) "https://电脑名.网络名.ts.net" else "https://192.168.1.10:8000") },
+                    label = { Text(if (uiState.systemRemote && draft.mode == TransportMode.SYSTEM) "备用局域网地址" else "服务器地址") }, placeholder = { Text(if (draft.mode == TransportMode.TAILSCALE) "https://电脑名.网络名.ts.net" else "https://192.168.1.10:8000") },
                     leadingIcon = { Icon(Icons.Rounded.Link, null) }, singleLine = true,
                     trailingIcon = { if (baseUrl.isNotBlank()) IconButton(onClick = { draft = draft.withProfile(profile.copy(baseUrl = "")) }) {
                         Icon(Icons.Rounded.Cancel, "清空服务器地址", tint = MaterialTheme.colorScheme.onSurfaceVariant)

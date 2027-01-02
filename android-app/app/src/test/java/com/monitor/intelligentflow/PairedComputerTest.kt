@@ -48,6 +48,25 @@ class PairedComputerTest {
         assertNull(old.restorePair(old.lanBinding, "https://other.ts.net", "100.92.1.1")!!.systemRemote(old))
     }
 
+    @Test fun publicLanInstallUsesLearnedSystemVpnWithoutCopyingSecrets() {
+        val lan = AppConfig(mode = TransportMode.SYSTEM, system = ConnectionProfile(pc.lan, password = "local"))
+        val saved = lan.withConnectionHints("""{"computer_name":"Desk","connection_endpoints":[{"mode":"tailscale","url":"https://desk.example.ts.net"}]}""")
+        val route = saved.vpnCandidate(null) { "100.100.2.3" }!!
+        assertEquals(pc.tailscale, route.baseUrl)
+        assertEquals("", route.password)
+        assertEquals(pc.lan, saved.baseUrl)
+        assertNull(saved.vpnCandidate(null) { "192.168.1.3" })
+        assertNull(saved.copy(adaptive = false).vpnCandidate(null) { "100.100.2.3" })
+        assertNull(saved.copy(tailscale = saved.tailscale.copy(serverName = "another")).vpnCandidate(null) { "100.100.2.3" })
+        assertNull(saved.copy(lanBinding = pc.binding).vpnCandidate(null) { "100.100.2.3" })
+    }
+
+    @Test fun pairedVpnDoesNotNeedMagicDns() {
+        val pair = pc.copy(tailscaleIp = "100.80.1.2")
+        val route = pair.seed(AppConfig()).vpnCandidate(pair) { error("unexpected DNS lookup") }
+        assertEquals("100.80.1.2", route?.systemRelayIp)
+    }
+
     @Test fun freshInstallUsesLanAndLearnsBothFallbacks() {
         val seeded = pc.seed(AppConfig())
         assertEquals(TransportMode.SYSTEM, seeded.mode)

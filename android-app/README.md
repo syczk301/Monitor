@@ -1,8 +1,14 @@
-# Android 监控客户端 1.0.1
+# Android 监控客户端 1.0.2
 
 Kotlin + Jetpack Compose 原生客户端，提供实时监控、PCM 音频、录像回放和智能分析。所有服务器请求使用 HTTPS 与项目 CA，保留证书验证。
 
-[下载 1.0.1 正式版](https://github.com/syczk301/Monitor/releases/download/1.0.1/monitor-android-1.0.1-release.apk) · [发布说明](https://github.com/syczk301/Monitor/releases/tag/1.0.1)
+[下载 1.0.2 正式版](https://github.com/syczk301/Monitor/releases/download/1.0.2/monitor-android-1.0.2-release.apk) · [发布说明](https://github.com/syczk301/Monitor/releases/tag/1.0.2)
+
+## 1.0.2 优先使用系统 Tailscale
+
+开启网络自适应后，手机在 Wi-Fi 和移动网络下都会优先验证系统 Tailscale 线路。验证失败时可继续使用可达的局域网线路。设置页显示当前线路和地址，使用系统 Tailscale 时会标明备用局域网地址。
+
+请覆盖安装以保留连接配置。通用版不含私人配对信息。首次使用时，请打开 Tailscale 和 DNS，在局域网成功连接一次电脑，客户端会从 HTTPS 响应中学习同一台电脑的 Tailscale 域名。
 
 ## 1.0.1 系统 Tailscale 与升级兼容
 
@@ -18,7 +24,7 @@ Kotlin + Jetpack Compose 原生客户端，提供实时监控、PCM 音频、录
 
 移动网络专用包的配对资源还包含电脑的 `tailscaleIp`。切换到蜂窝网络时，应用通过系统已有的 Tailscale 路由探测配对电脑，核对 HTTPS 域名证书及电脑名称，再切换音视频和 API。回到 Wi-Fi 后优先验证局域网。手机系统 Tailscale 需保持已登录、在线并允许本应用通过。系统线路不可用时尝试内置线路，新节点可能需要授权。此配置不会公开电脑的服务端口。
 
-通用构建产物位于 `dist/monitor-android-1.0.1-release.apk`，同目录提供 SHA-256 校验文件。
+通用构建产物位于 `dist/monitor-android-1.0.2-release.apk`，同目录提供 SHA-256 校验文件。
 
 - 底栏「智能分析」替换「历史记录」。在采集电脑打开 `https://127.0.0.1:8000/analysis`（按实际端口调整）获取远程访问码。手机仅在当前连接的内存中使用访问码。
 - 按日期和人物查看记录，展开查看时间、抓拍和回放。人物管理支持备注、合并、拆分。修改检测模式或删除事件会同步到电脑。回放需先将录像片段下载到手机缓存。

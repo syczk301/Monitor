@@ -109,9 +109,12 @@ class MainViewModel(private val repository: AppConfigRepository) : ViewModel() {
             val caps = manager.getNetworkCapabilities(active) ?: return@launch
             val local = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
                 caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
+            val vpn = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)
+            if (vpn && preferSystemRemote(config)) return@launch
+            if (epoch != routeEpoch) return@launch
             if (config.pairedLan() != null) {
                 if (local && preferLan(config, true)) return@launch
-                if (epoch != routeEpoch || preferSystemRemote(config)) return@launch
+                if (epoch != routeEpoch || (!vpn && preferSystemRemote(config))) return@launch
                 if (epoch != routeEpoch) return@launch
                 if (config.mode == TransportMode.SYSTEM && !local) {
                     failover(config)
@@ -167,11 +170,11 @@ class MainViewModel(private val repository: AppConfigRepository) : ViewModel() {
     }
 
     private suspend fun preferSystemRemote(config: AppConfig): Boolean {
-        val paired = repository.pairedComputer ?: return false
+        if (!config.adaptive || config.tailscale.baseUrl.isBlank()) return false
         val active = manager.activeNetwork ?: return false
         val epoch = routeEpoch
         val remote = withContext(Dispatchers.IO) {
-            paired.systemRemote(config) { hostname ->
+            config.vpnCandidate(repository.pairedComputer) { hostname ->
                 try {
                     active.getAllByName(hostname).firstOrNull { it is java.net.Inet4Address }?.hostAddress
                 } catch (_: java.net.UnknownHostException) { null }
@@ -274,18 +277,26 @@ class MainViewModel(private val repository: AppConfigRepository) : ViewModel() {
         }
         viewModelScope.launch {
             var nextLanProbe = 0L
+            var nextVpnProbe = 0L
             while (true) {
                 kotlinx.coroutines.delay(if (_uiState.value.lastHealthSummary == null) 5_000 else 12_000)
                 val config = appliedConfig ?: continue
                 if (!online || _uiState.value.isChecking || !config.isConfigured) continue
                 val now = android.os.SystemClock.elapsedRealtime()
-                if ((config.mode != TransportMode.SYSTEM || _uiState.value.systemRemote) && now >= nextLanProbe) {
+                val vpn = manager.getNetworkCapabilities(manager.activeNetwork)
+                    ?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true
+                if (vpn && !_uiState.value.systemRemote && now >= nextVpnProbe) {
+                    nextVpnProbe = now + 30_000
+                    if (preferSystemRemote(config)) continue
+                }
+                if ((!vpn || _uiState.value.lastHealthSummary == null) &&
+                    (config.mode != TransportMode.SYSTEM || _uiState.value.systemRemote) && now >= nextLanProbe) {
                     nextLanProbe = now + if (_uiState.value.lastHealthSummary == null) 15_000 else 60_000
                     if (preferLan(config)) continue
                 }
                 val checkedApi = _api
                 val status = _uiState.value.networkStatus
-                if (config.mode == TransportMode.TAILSCALE && !status.ready && status.authUrl.isNotBlank()) continue
+                if (!_uiState.value.systemRemote && config.mode == TransportMode.TAILSCALE && !status.ready && status.authUrl.isNotBlank()) continue
                 val result = if (checkedApi == null || (status.enabled && !status.ready))
                     Result.failure<String>(java.io.IOException("等待网络就绪")) else checkedApi.checkHealth()
                 if (checkedApi !== _api || config != appliedConfig || _uiState.value.isChecking || _uiState.value.switching) continue
@@ -305,12 +316,13 @@ class MainViewModel(private val repository: AppConfigRepository) : ViewModel() {
                     val previous = appliedConfig
                     if (previous == null || !config.sameActiveConnection(previous) || (_api == null && config.isConfigured)) {
                         applyConnection(config)
-                        if (previous == null && config.pairedLan() != null) scheduleRoute()
                     }
                     else {
                         appliedConfig = config
                         _uiState.update { it.copy(config = config, isConfigured = config.isConfigured) }
                     }
+                    if (config.adaptive && (previous == null || previous.tailscale != config.tailscale ||
+                            previous.adaptive != config.adaptive)) scheduleRoute()
                 }
             }
         }
@@ -394,6 +406,7 @@ class MainViewModel(private val repository: AppConfigRepository) : ViewModel() {
                 _uiState.update { it.copy(errorMessage = error.message ?: "连接失败") }
             } finally {
                 _uiState.update { it.copy(isChecking = false) }
+                if (config.adaptive && !loginOnly) scheduleRoute()
             }
         }
     }

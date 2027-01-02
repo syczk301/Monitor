@@ -4,18 +4,18 @@ Camera Monitor is a native Windows monitoring and continuous-recording applicati
 
 The companion Android app provides live video, audio and recording access, with embedded ZeroTier and Tailscale connections.
 
-## Download — Windows and Android 1.0.1
+## Download — Windows 1.0.1 and Android 1.0.2
 
-[Release notes and SHA-256 checksums](https://github.com/syczk301/Monitor/releases/tag/1.0.1)
+[Android release notes and SHA-256](https://github.com/syczk301/Monitor/releases/tag/1.0.2) · [Windows release notes and SHA-256](https://github.com/syczk301/Monitor/releases/tag/1.0.1)
 
 | Platform | Download | Installation |
 | --- | --- | --- |
 | Windows x64 | [Complete ZIP](https://github.com/syczk301/Monitor/releases/download/1.0.1/CameraMonitor-1.0.1-Windows-x64.zip) | Exit the tray app and extract the complete folder. Run CameraMonitor.exe. |
-| Android | [APK](https://github.com/syczk301/Monitor/releases/download/1.0.1/monitor-android-1.0.1-release.apk) | Settings → Check for updates |
+| Android | [APK](https://github.com/syczk301/Monitor/releases/download/1.0.2/monitor-android-1.0.2-release.apk) | Settings → Check for updates |
 
 Windows **1.0.1** records AAC from the matching USB microphone on the direct 4K UVC path, even when live monitoring is muted. See [recording details](windows-native/README.md#uvc-recording-with-aac). The standalone EXE only updates existing GPUI installations with compatible supporting files.
 
-Android **1.0.1** uses the phone’s connected Tailscale VPN for paired computers. Keep Tailscale DNS enabled. Install over 1.0.0 to preserve pairing. Users of the previous 4.x series should download and install the APK manually. See the [Android setup notes](android-app/README.md).
+Android **1.0.2** prefers the phone’s active Tailscale VPN even on Wi-Fi. Enable adaptive networking and Tailscale DNS. Install over the previous version to preserve pairing. For a new installation, connect to the computer over HTTPS first to learn its Tailscale endpoint. Users of the previous 4.x series should download and install the APK manually. See the [Android setup notes](android-app/README.md).
 
 Version 4.9.7 learns the computer's ZeroTier and Tailscale server addresses and selects the matching address when switching networks. Upgrade both clients, then connect through one working address to learn the other route. See [setup and manual override](android-app/docs/adaptive-network-addresses.md).
 
